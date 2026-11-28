@@ -283,7 +283,20 @@ export class SessionSupervisor {
   ): Promise<{ approval: Approval; spawn?: SpawnResult }> {
     const approval = this.approvals().find((a) => a.id === id);
     if (!approval) throw new ArtinareyError('NOT_FOUND', `unknown approval: ${id}`);
-    const resolved = resolveApproval(this.storeOf(approval.projectId), id, decision, by);
+    const wasPending = approval.status === 'pending';
+    let auditError: unknown;
+    let resolved: Approval;
+    try {
+      resolved = resolveApproval(this.storeOf(approval.projectId), id, decision, by);
+    } catch (err) {
+      // The decision is committed before its audit append. If the append failed,
+      // settle the Chat task but keep the audit failure visible to the caller.
+      const committed = this.approvals().find((a) => a.id === id);
+      if (!wasPending || !committed || committed.status !== decision
+          || committed.resolvedBy !== by) throw err;
+      auditError = err;
+      resolved = committed;
+    }
     for (const handle of this.reminders.get(id) ?? []) this.timers.clear(handle);
     this.reminders.delete(id);
     const result: { approval: Approval; spawn?: SpawnResult } = { approval: resolved };
@@ -307,6 +320,7 @@ export class SessionSupervisor {
       // A conflict approval does not override the worktree or pending-work rule.
       this.settleChatTask(this.storeOf(approval.projectId), approval.projectId, chatTaskId);
     }
+    if (auditError !== undefined) throw auditError;
     return result;
   }
 

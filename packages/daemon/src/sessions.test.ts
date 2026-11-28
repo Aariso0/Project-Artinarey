@@ -1325,6 +1325,82 @@ test('a rejected Chat launch settles its task and keeps the original error', asy
   }
 });
 
+test('a rejected Chat approval settles its lease when the audit write fails', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+      claimShared: (storeDir, taskId) => claimShared(storeDir, taskId, ['package.json']),
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    const taskId = readTasks(s.project.storeDir)
+      .find((row) => row.title === 'Chat with dev0')?.id;
+    assert.ok(taskId);
+
+    const auditFile = join(s.project.storeDir, 'events', 'audit.jsonl');
+    rmSync(auditFile, { force: true });
+    mkdirSync(auditFile, { recursive: true });
+    await assert.rejects(
+      supervisor.approve(capped.approvalId!, 'rejected', 'user'),
+      { code: 'EISDIR' },
+    );
+    const approval = supervisor.approvals().find((row) => row.id === capped.approvalId);
+    assert.equal(approval?.status, 'rejected', 'the decision was committed');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('an approval that fails before commit stays retryable', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+      claimShared: (storeDir, taskId) => claimShared(storeDir, taskId, ['package.json']),
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    const taskId = readTasks(s.project.storeDir)
+      .find((row) => row.title === 'Chat with dev0')?.id;
+    assert.ok(taskId);
+
+    const approvalsFile = join(s.project.storeDir, 'events', 'approvals.jsonl');
+    const saved = `${approvalsFile}.saved`;
+    renameSync(approvalsFile, saved);
+    mkdirSync(approvalsFile);
+    await assert.rejects(
+      supervisor.approve(capped.approvalId!, 'rejected', 'user'),
+      { code: 'EISDIR' },
+    );
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'in_progress');
+
+    rmSync(approvalsFile, { recursive: true, force: true });
+    renameSync(saved, approvalsFile);
+    const resolved = await supervisor.approve(capped.approvalId!, 'rejected', 'user');
+    assert.equal(resolved.approval.status, 'rejected');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a failed approval resume settles the Chat lease when the approving worktree is gone', async () => {
   const s = setup(2);
   try {
