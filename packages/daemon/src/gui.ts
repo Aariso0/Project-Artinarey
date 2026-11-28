@@ -1,12 +1,12 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
-  ArtinareyError, branchChangedFiles, buildIndex, changedFiles, getAutoApprove,
+  ArtinareyError, branchChangedFiles, buildIndex, changedFiles, createPersona, getAutoApprove,
   listGitWorktrees, loadConfig, newId, queryMail, readApprovals, readSessions, readTasks,
   rehomePersona, resolveRepo, saveConfig, sendMail, sessionLogFile, setAutoApprove,
   adoptWorktree as coreAdoptWorktree, createWorktree as coreCreateWorktree, planWorktree,
-  cloneProjectInto, registerProjectAt, uncoveredFiles, type Project, type SessionSummary,
-  type XdgPaths,
+  cloneProjectInto, registerProjectAt, uncoveredFiles, type Project, type Registry,
+  type SessionSummary, type XdgPaths,
 } from '@artinarey/core';
 import {
   deleteOldStore, preflightMove, readMove, startMove, undoMove,
@@ -160,6 +160,18 @@ function knownProject(ctx: RpcContext, projectId: unknown): Project {
     throw requestError('INVALID_REQUEST', 'a known projectId is required');
   }
   return ctx.registry.projects.get(projectId)!;
+}
+
+/** Shared by the window and the CLI: one role, and one senior dev, per project. */
+export function validateNewPersonaRole(registry: Registry, projectId: string, role: string): void {
+  if (!role) throw new ArtinareyError('INVALID_INPUT', 'persona creation needs a role');
+  const roles = registry.personas.list(projectId).map((persona) => persona.role);
+  if (role === 'senior-dev' && roles.includes('senior-dev')) {
+    throw new ArtinareyError('INVALID_INPUT', 'one senior-dev persona is allowed per project');
+  }
+  if (roles.includes(role)) {
+    throw new ArtinareyError('INVALID_INPUT', `role ${role} already exists in this project`);
+  }
 }
 
 function dirSize(root: string): number {
@@ -569,6 +581,14 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const result = rehomePersona(ctx.registry, project.storeDir, personaId, worktreeId);
         if (!result.ok) throw requestError(result.code, result.message);
         return ok(request.id, { ok: true });
+      }
+      case 'gui.createPersona': {
+        const project = knownProject(ctx, params.projectId);
+        const role = str(params.role)?.trim();
+        validateNewPersonaRole(ctx.registry, project.id, role ?? '');
+        const name = str(params.name)?.trim() || role!;
+        const id = createPersona(ctx.registry, project.storeDir, project.id, role!, name);
+        return ok(request.id, { id });
       }
       case 'gui.chat': {
         const project = knownProject(ctx, params.projectId);

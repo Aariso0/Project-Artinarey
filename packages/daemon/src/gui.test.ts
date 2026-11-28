@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   appendJournal, appendSession, buildIndex, createTask, loadConfig, newId, openRegistry,
-  resolveXdgPaths, serializeMail, sessionLogFile, withProjectLock, writeMarker,
+  readPersona, resolveXdgPaths, serializeMail, sessionLogFile, withProjectLock, writeMarker,
   type SessionSummary,
 } from '@artinarey/core';
 import {
@@ -241,6 +241,52 @@ test('gui.projects marks a missing store offline and rejects non-gui methods', a
   const activeProject = (active.ok ? active.result as GuiProject[] : [])[0];
   assert.equal(activeProject?.status, 'active');
   assert.ok(activeProject && activeProject.bytes > 0 && activeProject.freeBytes > 0);
+});
+
+test('gui.createPersona writes a new persona and rejects duplicate roles', async (t) => {
+  const s = setup();
+  track(t, s);
+  const created = await handleGuiRequest({
+    id: '1', method: 'gui.createPersona',
+    params: { projectId: s.project.id, role: 'developer', name: 'Dev Two' },
+  }, ctx(s));
+  assert.equal(created.ok, true);
+  const { id } = created.ok ? created.result as { id: string } : { id: '' };
+  assert.ok(id);
+  assert.equal(readPersona(s.project.storeDir, id).name, 'Dev Two');
+  assert.equal(s.registry.personas.get(id)?.role, 'developer');
+
+  const duplicate = await handleGuiRequest({
+    id: '2', method: 'gui.createPersona',
+    params: { projectId: s.project.id, role: 'developer', name: 'Duplicate' },
+  }, ctx(s));
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) {
+    assert.equal(duplicate.error.code, 'INVALID_INPUT');
+    assert.match(duplicate.error.message, /role developer already exists/);
+  }
+
+  const secondSenior = await handleGuiRequest({
+    id: '3', method: 'gui.createPersona',
+    params: { projectId: s.project.id, role: 'senior-dev', name: 'Second Lead' },
+  }, ctx(s));
+  assert.equal(secondSenior.ok, false);
+  if (!secondSenior.ok) {
+    assert.equal(secondSenior.error.code, 'INVALID_INPUT');
+    assert.match(secondSenior.error.message, /one senior-dev persona is allowed/);
+  }
+  assert.equal(s.registry.personas.list(s.project.id).filter((p) => p.role === 'developer').length, 1);
+  assert.equal(s.registry.personas.list(s.project.id).filter((p) => p.role === 'senior-dev').length, 1);
+});
+
+test('gui.createPersona rejects an empty role with a typed error', async (t) => {
+  const s = setup();
+  track(t, s);
+  const reply = await handleGuiRequest({
+    id: '1', method: 'gui.createPersona', params: { projectId: s.project.id, role: '  ' },
+  }, ctx(s));
+  assert.equal(reply.ok, false);
+  if (!reply.ok) assert.equal(reply.error.code, 'INVALID_INPUT');
 });
 
 test('gui.personas and gui.worktrees render registry state read-only', async (t) => {
