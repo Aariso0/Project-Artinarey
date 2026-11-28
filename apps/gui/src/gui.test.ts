@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  App, AppView, createScopeGuard, initialScopeState, loadSnapshots, mailRecipientOptions,
-  reconnectMcp, reconnectNotice, refreshLoadedScope, scopeReducer, scopedMailQuery, typedError,
-  type ScopeState, type Snapshots,
+  App, AppView, chatPersonaRoles, createScopeGuard, initialScopeState, loadSnapshots,
+  mailRecipientOptions, reconnectMcp, reconnectNotice, refreshLoadedScope, scopeReducer,
+  scopedMailQuery, sendChatToPersona, typedError, type ScopeState, type Snapshots,
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
 import {
@@ -115,7 +115,7 @@ test('the full window renders real state, controls and the four workspace tabs',
   }
   for (const label of ['Overview', 'Chat', 'Approvals', 'Storage',
     'Tasks &amp; leases', 'Sessions', 'Pre-merge', 'Audit', 'Add project', 'New worktree',
-    'Adopt', 'Reconnect MCP']) {
+    'New persona', 'Adopt', 'Reconnect MCP']) {
     assert.ok(html.includes(label), `${label} is present`);
   }
   assert.equal(html.match(/role="tab"/g)?.length, 4);
@@ -155,7 +155,10 @@ test('view components render their own empty and loaded states', () => {
   const premerge = renderView(createElement(PreMergeView, { rows: snapshots.preMerge }));
   assert.match(premerge, /lease scopes verified/);
 
-  const chat = renderView(createElement(ChatView, { replies: [], onSend: () => {}, busy: false }));
+  const chat = renderView(createElement(ChatView, {
+    replies: [], roles: chatPersonaRoles(snapshots.personas), selectedRole: '',
+    onSelectRole: () => {}, onSend: () => {}, busy: false,
+  }));
   assert.match(chat, /Start a conversation/);
   assert.match(chat, /<input\b/);
 
@@ -445,6 +448,107 @@ test('scope helpers derive mail recipients and typed errors', () => {
   assert.deepEqual(scopedMailQuery('project-1', 'dev0'), { projectId: 'project-1', recipient: 'dev0' });
   assert.deepEqual(typedError({ code: 'X', message: 'y' }), { code: 'X', message: 'y' });
   assert.deepEqual(typedError('bad'), { code: 'INTERNAL_ERROR', message: 'bad' });
+});
+
+test('the chat selector lists current personas and the standard roles still missing', () => {
+  const roles = chatPersonaRoles(snapshots.personas);
+  assert.deepEqual(roles, ['senior-dev', 'dev0', 'dev1', 'developer', 'researcher', 'tester']);
+  const chat = renderView(createElement(ChatView, {
+    replies: [], roles, selectedRole: '', onSelectRole: () => {}, onSend: () => {}, busy: false,
+  }));
+  assert.match(chat, /Choose a persona/);
+  assert.match(chat, /<option value="researcher">researcher<\/option>/);
+  assert.doesNotMatch(chat, /value="senior-dev" selected=""/, 'senior-dev is not a hidden default');
+  assert.match(chat, /disabled=""[^>]*><span>Send<\/span><\/button>/);
+});
+
+type ChatTestApi = {
+  api: GuiApi;
+  created: string[];
+  chats: Array<{ message: string; role: string; sessionId?: string }>;
+};
+
+function fakeChatApi(failure?: { create?: DaemonError; chat?: DaemonError }): ChatTestApi {
+  const created: string[] = [];
+  const chats: ChatTestApi['chats'] = [];
+  const api = {
+    createPersona: async (_projectId: string, role: string) => {
+      created.push(role);
+      if (failure?.create) throw failure.create;
+      return { id: 'new-persona' };
+    },
+    chat: async (_projectId: string, message: string, role: string, sessionId?: string) => {
+      chats.push({ message, role, sessionId });
+      if (failure?.chat) throw failure.chat;
+      return { id: 'reply-1', text: 'Sent to the live session.', queued: false, copiedTo: null };
+    },
+  } as unknown as GuiApi;
+  return { api, created, chats };
+}
+
+test('chat sends to an existing persona without asking to create or writing a persona', async () => {
+  const fake = fakeChatApi();
+  const replies: string[] = [];
+  await sendChatToPersona({
+    api: fake.api, projectId: 'project-1', message: 'hello', role: 'dev0',
+    personaExists: true, sessionId: 'session-1',
+    confirmCreate: async () => { throw new Error('an existing persona needs no dialog'); },
+    onReply: (reply) => replies.push(reply.id), onError: () => {}, onCreated: () => {},
+  });
+  assert.deepEqual(fake.created, []);
+  assert.deepEqual(fake.chats, [{ message: 'hello', role: 'dev0', sessionId: 'session-1' }]);
+  assert.deepEqual(replies, ['reply-1']);
+});
+
+test('a missing persona is created only on Yes; No cancels without writing or sending', async () => {
+  const fake = fakeChatApi();
+  const replies: string[] = [];
+  const errors: DaemonError[] = [];
+  let createdSnapshots = 0;
+  const input = {
+    api: fake.api, projectId: 'project-1', message: 'hello', role: 'researcher',
+    personaExists: false, sessionId: 'session-1',
+    onReply: (reply: { id: string }) => replies.push(reply.id),
+    onError: (error: DaemonError) => errors.push(error),
+    onCreated: () => { createdSnapshots++; },
+  };
+
+  await sendChatToPersona({ ...input, confirmCreate: async () => false });
+  assert.deepEqual(fake.created, [], 'No must not create a persona');
+  assert.deepEqual(fake.chats, [], 'No must not send the message');
+  assert.equal(createdSnapshots, 0);
+  assert.deepEqual(replies, []);
+  assert.deepEqual(errors, []);
+
+  await sendChatToPersona({ ...input, confirmCreate: async () => true });
+  assert.deepEqual(fake.created, ['researcher'], 'Yes creates the selected role');
+  assert.deepEqual(fake.chats, [{ message: 'hello', role: 'researcher', sessionId: 'session-1' }]);
+  assert.equal(createdSnapshots, 1, 'the snapshot refresh follows a successful create');
+  assert.deepEqual(replies, ['reply-1']);
+  assert.deepEqual(errors, []);
+});
+
+test('a failed persona create stops chat and reports the typed error', async () => {
+  const failure: DaemonError = { code: 'INVALID_INPUT', message: 'role researcher already exists' };
+  const fake = fakeChatApi({ create: failure });
+  const errors: DaemonError[] = [];
+  await sendChatToPersona({
+    api: fake.api, projectId: 'project-1', message: 'hello', role: 'researcher',
+    personaExists: false, confirmCreate: async () => true,
+    onReply: () => {}, onError: (error) => errors.push(error), onCreated: () => {},
+  });
+  assert.deepEqual(errors, [failure]);
+  assert.deepEqual(fake.chats, [], 'chat must not run when creation failed');
+
+  const chatFailure: DaemonError = { code: 'STORE_OFFLINE', message: 'no session' };
+  const chatFake = fakeChatApi({ chat: chatFailure });
+  const chatErrors: DaemonError[] = [];
+  await sendChatToPersona({
+    api: chatFake.api, projectId: 'project-1', message: 'hello', role: 'dev0',
+    personaExists: true, confirmCreate: async () => false,
+    onReply: () => {}, onError: (error) => chatErrors.push(error), onCreated: () => {},
+  });
+  assert.deepEqual(chatErrors, [chatFailure]);
 });
 
 test('modal centering does not rely on a transform that motion overwrites', () => {

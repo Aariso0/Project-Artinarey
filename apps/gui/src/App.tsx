@@ -8,9 +8,9 @@ import type {
 } from './api.ts';
 import { type DaemonError, type GuiApi, type MailQuery } from './api.ts';
 import {
-  AdoptDialog, ApprovalsView, AuditView, BlockerModal, ChatView, Logo, NewWorktreeDialog,
-  PersonaView, PreMergeView, ProjectSetupDialog, ProjectView, SessionsView, StorageView,
-  TasksView, WorktreeView,
+  AdoptDialog, ApprovalsView, AuditView, BlockerModal, ChatView, Logo, NewPersonaDialog,
+  NewWorktreeDialog, PersonaMissingDialog, PersonaView, PreMergeView, ProjectSetupDialog,
+  ProjectView, SessionsView, STANDARD_ROLES, StorageView, TasksView, WorktreeView,
 } from './components.tsx';
 import { Button, ErrorBanner, Select, Skeleton, TabBar, type TabItem } from './ui.tsx';
 import { useMotionTransition } from './motion.ts';
@@ -115,6 +115,46 @@ export function mailRecipientOptions(personas: GuiPersona[]): string[] {
   return [ALL_RECIPIENTS, ...new Set(personas.map((persona) => persona.role).filter(Boolean))];
 }
 
+/** Existing personas come first; standard roles without a persona remain selectable. */
+export function chatPersonaRoles(personas: GuiPersona[]): string[] {
+  const present = [...new Set(personas.map((persona) => persona.role).filter(Boolean))];
+  return [...present, ...STANDARD_ROLES.filter((role) => !present.includes(role))];
+}
+
+export type PersonaChatSend = {
+  api: GuiApi;
+  projectId: string;
+  message: string;
+  role: string;
+  personaExists: boolean;
+  sessionId?: string;
+  confirmCreate: () => Promise<boolean>;
+  onReply: (reply: GuiChatReply) => void;
+  onError: (error: DaemonError) => void;
+  onCreated: () => void;
+};
+
+/** A missing persona is created only after an explicit Yes; No never writes. */
+export async function sendChatToPersona(input: PersonaChatSend): Promise<void> {
+  const { api, projectId, message, role, personaExists } = input;
+  if (!message || !role) return;
+  if (!personaExists) {
+    if (!await input.confirmCreate()) return;
+    try {
+      await api.createPersona(projectId, role);
+      input.onCreated();
+    } catch (err) {
+      input.onError(typedError(err));
+      return;
+    }
+  }
+  try {
+    input.onReply(await api.chat(projectId, message, role, input.sessionId));
+  } catch (err) {
+    input.onError(typedError(err));
+  }
+}
+
 /** Loads a full snapshot without writing it: callers decide whether it is still current. */
 export async function loadSnapshots(api: GuiApi, projectId: string, recipient: string): Promise<Snapshots> {
   if (!projectId) {
@@ -190,6 +230,7 @@ type Section = 'workspace' | 'chat' | 'approvals' | 'storage';
 type TabValue = 'tasks' | 'sessions' | 'premerge' | 'audit';
 
 type Blocker = { project: string; worktree: string; persona: string; action: string };
+type PendingChat = { message: string; role: string; decide: (create: boolean) => void };
 
 function parseBlocker(error: DaemonError): Blocker | null {
   if (error.code !== 'WORKTREE_BLOCKED') return null;
@@ -225,7 +266,10 @@ export function AppView({
   const [target, setTarget] = useState('');
   const [setup, setSetup] = useState(false);
   const [newWorktree, setNewWorktree] = useState(false);
+  const [newPersona, setNewPersona] = useState(false);
   const [adopt, setAdopt] = useState(false);
+  const [chatRole, setChatRole] = useState('');
+  const [pendingChat, setPendingChat] = useState<PendingChat | null>(null);
   const [blocker, setBlocker] = useState<Blocker | null>(null);
   const [move, setMove] = useState<GuiMoveStatus | null>(null);
 
@@ -239,6 +283,8 @@ export function AppView({
     setMove(null);
     setTarget('');
     setReplies([]);
+    setChatRole('');
+    setPendingChat(null);
   }, [projectId]);
 
   useEffect(() => {
@@ -418,20 +464,33 @@ export function AppView({
                   {scopeLoading && <p className="loading" role="status">Reloading snapshot…</p>}
                   <TabBar items={tabs} value={tab} onValueChange={(value) => setTab(value as TabValue)} label="Workspace views" />
                   <ProjectView rows={snapshots.projects} />
-                  <PersonaView rows={snapshots.personas} />
+                  <PersonaView rows={snapshots.personas} onNew={() => setNewPersona(true)} />
                   <WorktreeView rows={snapshots.worktrees} />
                 </>
               )}
               {section === 'chat' && (
                 <ChatView
                   replies={replies}
+                  roles={chatPersonaRoles(snapshots.personas)}
+                  selectedRole={chatRole}
+                  onSelectRole={setChatRole}
                   busy={chatBusy}
-                  onSend={(message) => {
+                  onSend={(message, role) => {
                     setChatBusy(true);
-                    const live = snapshots.sessions.find((session) => session.status === 'running');
-                    void api.chat(projectId, message, undefined, live?.id).then((reply) => {
-                      setReplies((current) => [...current, reply]);
-                    }).catch((err) => onActionError(typedError(err))).finally(() => setChatBusy(false));
+                    void sendChatToPersona({
+                      api,
+                      projectId,
+                      message,
+                      role,
+                      personaExists: snapshots.personas.some((persona) => persona.role === role),
+                      sessionId: snapshots.sessions.find((session) => session.status === 'running')?.id,
+                      confirmCreate: () => new Promise<boolean>((resolve) => {
+                        setPendingChat({ message, role, decide: resolve });
+                      }),
+                      onReply: (reply) => setReplies((current) => [...current, reply]),
+                      onError: onActionError,
+                      onCreated: onRefresh,
+                    }).finally(() => setChatBusy(false));
                   }}
                 />
               )}
@@ -492,6 +551,21 @@ export function AppView({
         onOpenChange={setNewWorktree}
         onCreate={(branch) => void run(() => api.createWorktree(projectId, branch), 'Worktree created.')}
       />
+      <NewPersonaDialog
+        open={newPersona}
+        onOpenChange={setNewPersona}
+        onCreate={(role, name) => void run(
+          () => api.createPersona(projectId, role, name || undefined),
+          `Persona ${role} created.`,
+        )}
+      />
+      {pendingChat && (
+        <PersonaMissingDialog
+          open
+          role={pendingChat.role}
+          onDecide={(create) => { pendingChat.decide(create); setPendingChat(null); }}
+        />
+      )}
       <AdoptDialog
         open={adopt}
         onOpenChange={setAdopt}

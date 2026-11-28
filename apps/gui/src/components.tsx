@@ -11,6 +11,8 @@ import {
   Button, Chip, EmptyState, IconButton, Modal, Select, TextField, Toggle,
 } from './ui.tsx';
 
+export const STANDARD_ROLES = ['senior-dev', 'developer', 'researcher', 'tester'] as const;
+
 export function Logo() {
   return <img className="logo" src="/logo-dark.svg" alt="Artinarey" width={32} height={32} />;
 }
@@ -75,11 +77,15 @@ export function ProjectView({ rows }: { rows: GuiProject[] }) {
   );
 }
 
-export function PersonaView({ rows }: {
+export function PersonaView({ rows, onNew }: {
   rows: Array<{ id: string; role: string; name: string; worktreeId: string | null; running: boolean }>;
+  onNew: () => void;
 }) {
   return (
     <Panel id="personas" title="Personas" meta={`${rows.length} total`}>
+      <div className="form-actions">
+        <Button onClick={onNew}>New persona</Button>
+      </div>
       {rows.length === 0
         ? <EmptyState title="No personas" message="Personas appear here once a project has agents." />
         : (
@@ -296,16 +302,19 @@ export function ApprovalsView({ approvals, onDecide, busy = false }: {
   );
 }
 
-export function ChatView({ replies, onSend, busy }: {
+export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy }: {
   replies: GuiChatReply[];
-  onSend: (message: string) => void;
+  roles: string[];
+  selectedRole: string;
+  onSelectRole: (role: string) => void;
+  onSend: (message: string, role: string) => void;
   busy: boolean;
 }) {
   const [draft, setDraft] = useState('');
   function submit() {
     const message = draft.trim();
-    if (!message || busy) return;
-    onSend(message);
+    if (!message || !selectedRole || busy) return;
+    onSend(message, selectedRole);
     setDraft('');
   }
   return (
@@ -324,14 +333,29 @@ export function ChatView({ replies, onSend, busy }: {
           ))}
       </div>
       <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+        <Select
+          id="chat-persona"
+          label="Persona"
+          value={selectedRole}
+          options={[
+            { value: '', label: 'Choose a persona' },
+            ...roles.map((role) => ({ value: role, label: role })),
+          ]}
+          onChange={onSelectRole}
+        />
         <TextField
           id="chat-message"
           label="Message"
           value={draft}
           onChange={setDraft}
-          placeholder="Ask the senior dev to do something…"
+          placeholder="Ask the persona to do something…"
         />
-        <Button variant="primary" type="submit" busy={busy} disabled={!draft.trim()}>Send</Button>
+        <Button
+          variant="primary"
+          type="submit"
+          busy={busy}
+          disabled={!draft.trim() || !selectedRole}
+        >Send</Button>
       </form>
     </Panel>
   );
@@ -473,6 +497,71 @@ export function NewWorktreeDialog({ open, onOpenChange, onCreate }: {
         onChange={setBranch}
         placeholder="artinarey/dev2"
       />
+    </Modal>
+  );
+}
+
+export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreate: (role: string, name: string) => void;
+}) {
+  const [role, setRole] = useState<string>(STANDARD_ROLES[0]);
+  const [name, setName] = useState('');
+  function close() {
+    setRole(STANDARD_ROLES[0]);
+    setName('');
+    onOpenChange(false);
+  }
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => { if (next) onOpenChange(true); else close(); }}
+      title="New persona"
+      description="Add a persona to this project."
+      footer={<>
+        <Button onClick={close}>Cancel</Button>
+        <Button variant="primary" onClick={() => { onCreate(role, name.trim()); close(); }}>
+          Create persona
+        </Button>
+      </>}
+    >
+      <Select
+        id="new-persona-role"
+        label="Role"
+        value={role}
+        options={STANDARD_ROLES.map((value) => ({ value, label: value }))}
+        onChange={setRole}
+      />
+      <TextField
+        id="new-persona-name"
+        label="Name"
+        value={name}
+        onChange={setName}
+        placeholder="Optional"
+        hint="Leave empty to use the role as the name."
+      />
+    </Modal>
+  );
+}
+
+export function PersonaMissingDialog({ open, role, onDecide }: {
+  open: boolean;
+  role: string;
+  onDecide: (create: boolean) => void;
+}) {
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => { if (!next) onDecide(false); }}
+      title="Persona not found"
+      description={`No ${role} persona exists in this project yet.`}
+      footer={<>
+        <Button onClick={() => onDecide(false)}>No</Button>
+        <Button variant="primary" onClick={() => onDecide(true)}>Yes, create persona</Button>
+      </>}
+    >
+      <p className="blocker-copy">Create {role} and send this message?</p>
     </Modal>
   );
 }
