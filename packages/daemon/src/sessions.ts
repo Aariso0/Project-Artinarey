@@ -246,8 +246,13 @@ export class SessionSupervisor {
       // Only a registry-ended session is authoritative; no agent-exit guess here.
       if (summary.status === 'running' && ended.has(summary.id)) {
         endSession(file, summary.id, 'failed');
-        this.settleChatTask(this.storeOf(projectId), projectId, summary.chatTaskId);
         reconciled = true;
+        try {
+          this.settleChatTask(this.storeOf(projectId), projectId, summary.chatTaskId);
+        } catch {
+          // This row's lease is queued for retry; it must not fail a caller
+          // checking its own newly delivered session.
+        }
       }
     }
     try {

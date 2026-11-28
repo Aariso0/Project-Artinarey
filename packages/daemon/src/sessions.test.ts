@@ -1459,9 +1459,15 @@ test('a failed reconciliation retries the Chat task after restart', () => {
     const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
     renameSync(tasksFile, `${tasksFile}.saved`);
     mkdirSync(tasksFile);
-    assert.throws(() => s.supervisor.sessions(s.project.id), { code: 'EISDIR' });
+    const failed = s.supervisor.sessions(s.project.id);
+    assert.equal(failed.find((row) => row.id === id)?.status, 'failed');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+    assert.equal(s.timers.handles.length, 1, 'the failed settlement is queued for retry');
     rmSync(tasksFile, { recursive: true });
     renameSync(`${tasksFile}.saved`, tasksFile);
+    const retry = s.timers.handles[0] as { callback: () => void };
+    retry.callback();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
 
     const restarted = new SessionSupervisor({
       registry: s.registry, paths: s.paths, adapter: s.adapter,
@@ -1472,6 +1478,42 @@ test('a failed reconciliation retries the Chat task after restart', () => {
     assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
     const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
     assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('an unrelated failed Chat settlement does not interrupt a delivered spawn', async () => {
+  const s = setup(2);
+  try {
+    const staleTaskId = chatTaskWithLease(s);
+    const staleId = s.registry.sessions.append({
+      projectId: s.project.id, worktreeId: s.worktreeIds[1]!, personaId: s.devs[0]!,
+      vendor: 'opencode', startedAt: 'now', createdBinding: false,
+    });
+    s.registry.sessions.end(staleId, new Date().toISOString());
+    writeChatSummary(s, staleId, staleTaskId, process.pid);
+    const approvalsFile = join(s.project.storeDir, 'events', 'approvals.jsonl');
+    mkdirSync(approvalsFile, { recursive: true });
+
+    const result = await s.supervisor.requestSession(s.caller, {
+      persona_id: s.devs[0]!, task_id: 'T-0',
+    });
+    assert.equal(result.ok, true, result.ok ? '' : `${result.code}: ${result.message}`);
+    if (!result.ok) return;
+    assert.equal(result.session.status, 'running');
+    assert.deepEqual(s.adapter.interrupted, [], 'the delivered vendor was not interrupted');
+    assert.equal(s.supervisor.sessions(s.project.id).find((row) => row.id === staleId)?.status,
+      'failed');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === staleTaskId)?.status,
+      'in_progress', 'the failed settlement is still pending');
+    assert.equal(s.timers.handles.length, 1, 'the failed settlement is queued for retry');
+
+    rmSync(approvalsFile, { recursive: true, force: true });
+    const retry = s.timers.handles[0] as { callback: () => void };
+    retry.callback();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === staleTaskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
   } finally {
     cleanup(s);
   }
