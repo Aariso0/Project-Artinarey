@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
   buildIndex, createPersona, createTask, findMarker, listGitWorktrees, newId, openRegistry,
-  queryMail, readPersona, readTasks, releaseShared, resolveXdgPaths, serializeMail,
+  queryMail, readPersona, readTasks, readTodo, releaseShared, resolveXdgPaths, serializeMail,
   updateTask, validateMail, withProjectLock, writeMarker, type Registry,
 } from '@artinarey/core';
 import { createRpcServer, type RpcResponse, type RpcServer } from './server.ts';
@@ -631,6 +631,38 @@ test('RPC replies always end with unread and next', async (t) => {
       assert.match(text, /\nunread: \d+\nnext: \S.*$/);
     }
   }
+});
+
+test('update_todo writes the claiming persona\'s note and validates before it writes', async (t) => {
+  const s = setup();
+  const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev-a', 'Dev A');
+  const cleanup = track(t, s);
+
+  const started = await serve(s);
+  cleanup.server = started.server;
+  const client = await openClient(started.socketPath);
+  cleanup.clients.push(client);
+  await attach(client, s.worktrees[0]!);
+  await claim(client, dev);
+
+  const written = await client.call('update_todo', { body: 'Doing: the gate.\nNext: Chat.' });
+  assert.equal(written.ok, true, JSON.stringify(written));
+  if (written.ok) {
+    const text = (written.result as { text: string }).text;
+    assert.match(text, /\nunread: \d+\nnext: \S.*$/);
+  }
+  assert.equal(readTodo(s.project.storeDir, dev), 'Doing: the gate.\nNext: Chat.');
+  const audit = readFileSync(join(s.project.storeDir, 'events', 'audit.jsonl'), 'utf8');
+  assert.match(audit, /"type":"todo_updated"/);
+  assert.match(audit, /"from":"dev-a"/);
+
+  for (const body of ['', '   \n', 'x'.repeat(8 * 1024 + 1), 'API_KEY=abc123']) {
+    const rejected = await client.call('update_todo', { body });
+    assert.equal(rejected.ok, false, JSON.stringify(rejected));
+    if (!rejected.ok) assert.equal(rejected.error.code, 'INVALID_INPUT');
+  }
+  assert.equal(readTodo(s.project.storeDir, dev), 'Doing: the gate.\nNext: Chat.',
+    'rejected bodies never replace the note');
 });
 
 test('a repeat claim refreshes ownership so disconnect releases the binding', async (t) => {

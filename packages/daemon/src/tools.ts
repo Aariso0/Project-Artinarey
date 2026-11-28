@@ -25,6 +25,7 @@ import {
   roster,
   sendMail,
   updateTask,
+  writeTodo,
   type ArtinareyErrorCode,
   type TaskStatus,
   type Identity,
@@ -41,7 +42,7 @@ import type { SessionSupervisor } from './sessions.ts';
 export const TOOL_METHODS = new Set([
   'attach', 'release_force', 'check_in', 'claim_persona', 'inbox',
   'read_mail', 'send_mail', 'mark_done', 'report', 'worktrees',
-  'task_update', 'request_scope', 'assign_task', 'request_session', 'run_task',
+  'task_update', 'request_scope', 'assign_task', 'request_session', 'run_task', 'update_todo',
 ]);
 
 export function isToolMethod(method: string): boolean {
@@ -640,6 +641,26 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       '## next', String(params.next ?? ''), '', '## blocked', String(params.blocked ?? ''), '',
     ].join('\n'));
     return toolOk(id, ok('Status updated.', unread(ctx, identity), 'inbox'));
+  }
+
+  if (request.method === 'update_todo') {
+    const auth = requireIdentity(id, ctx);
+    if ('response' in auth) return auth.response;
+    const { identity } = auth;
+    // The worktree binding, not a tool argument, decides who writes the note.
+    const binding = ctx.registry.bindings.forWorktree(identity.worktreeId);
+    if (!binding || binding.id !== identity.personaId) {
+      return toolFail(id, 'NO_PROJECT', 'binding was released; call claim_persona');
+    }
+    const body = str(params.body);
+    if (!body) return toolFail(id, 'INVALID_INPUT', 'update_todo needs a non-empty body');
+    try {
+      writeTodo(identity.storeDir, identity.personaId!, body, binding.role);
+    } catch (err) {
+      const e = err as { code?: ArtinareyErrorCode; message?: string };
+      return toolFail(id, e.code ?? 'INVALID_INPUT', e.message ?? 'todo rejected');
+    }
+    return toolOk(id, ok('Todo updated.', unread(ctx, identity), 'inbox'));
   }
 
   if (request.method === 'worktrees') {

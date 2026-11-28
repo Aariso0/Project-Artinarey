@@ -10,7 +10,7 @@ export type ToolInvoker = (
 export const TOOL_NAMES = [
   'check_in', 'claim_persona', 'inbox', 'read_mail',
   'send_mail', 'mark_done', 'report', 'worktrees',
-  'task_update', 'request_scope', 'assign_task', 'request_session',
+  'task_update', 'request_scope', 'assign_task', 'request_session', 'update_todo',
 ] as const;
 
 const mailKinds = [
