@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -838,6 +838,31 @@ test('a user Chat start refuses an occupied worktree and a live persona with typ
     if (live.ok) return;
     assert.equal(live.code, 'LEASE_OVERLAP', 'the active worktree-wide lease blocks a second start');
     assert.equal(s.adapter.sessions.length, 1);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('rejecting an over-cap Chat releases the lease it created', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    const chatTask = readTasks(s.project.storeDir).find((task) => task.title === 'Chat with dev0');
+    assert.ok(chatTask);
+    await supervisor.approve(capped.approvalId!, 'rejected');
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === chatTask!.id)?.status, 'done');
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${chatTask!.id}"`));
+    assert.equal(s.adapter.sessions.length, 0);
   } finally {
     cleanup(s);
   }
