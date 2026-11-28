@@ -298,6 +298,29 @@ M7/M8 shipped the whole window. The native shell holds the daemon token; the web
 
 ---
 
+## Keyboard shortcuts
+
+These shortcuts work in the desktop window. All except reconnect are ignored while a dialog is open.
+
+| Shortcut | What it does |
+|---|---|
+| Ctrl+Tab | Move to the next workspace tab. |
+| Ctrl+Shift+Tab | Move to the previous workspace tab. |
+| Ctrl+1 | Jump to the Tasks & leases tab. |
+| Ctrl+2 | Jump to the Sessions tab. |
+| Ctrl+3 | Jump to the Pre-merge tab. |
+| Ctrl+4 | Jump to the Audit tab. |
+| Ctrl+5 | There is no fifth workspace tab yet, so nothing changes. |
+| Ctrl+6 | There is no sixth workspace tab yet, so nothing changes. |
+| Ctrl+7 | There is no seventh workspace tab yet, so nothing changes. |
+| Ctrl+8 | There is no eighth workspace tab yet, so nothing changes. |
+| Ctrl+9 | There is no ninth workspace tab yet, so nothing changes. |
+| Ctrl+K | Focus the Chat message input, opening Chat first if needed. |
+| Ctrl+Enter | Send the message when the Chat input is focused. |
+| Ctrl+Shift+R | Reconnect MCP and show the result, even while a dialog is open. |
+
+---
+
 ## Build the app yourself
 
 You need Node 26, pnpm 10.34.9, Rust (stable) and the Tauri 2 system dependencies for your platform. Check your machine first:
