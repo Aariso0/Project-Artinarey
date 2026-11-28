@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ArtinareyError } from './errors.ts';
 import { personaDir } from './persona-store.ts';
@@ -37,9 +37,23 @@ export function writeTodo(storeDir: string, personaId: string, body: string, fro
       'todo appears to contain a secret; remove it and link to a secure location');
   }
   const text = body.trimEnd();
-  atomicWrite(personaTodoFile(storeDir, personaId), `${text}\n`);
-  appendJournal(join(storeDir, 'events', 'audit.jsonl'), {
-    type: 'todo_updated', persona_id: personaId, from, bytes: Buffer.byteLength(text, 'utf8'),
-    created_at: new Date().toISOString(),
-  });
+  const file = personaTodoFile(storeDir, personaId);
+  const previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
+  atomicWrite(file, `${text}\n`);
+  try {
+    appendJournal(join(storeDir, 'events', 'audit.jsonl'), {
+      type: 'todo_updated', persona_id: personaId, from, bytes: Buffer.byteLength(text, 'utf8'),
+      created_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    // The note is only visible once it is auditable. A failed audit restores the
+    // previous note (or removes a first note) before surfacing the original error.
+    try {
+      if (previous === null) rmSync(file, { force: true });
+      else atomicWrite(file, previous);
+    } catch {
+      // The audit error is the original failure; never mask it with rollback noise.
+    }
+    throw err;
+  }
 }

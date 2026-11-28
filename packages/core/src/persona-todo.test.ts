@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newId } from './ids.ts';
@@ -46,6 +48,29 @@ test('a todo note refuses empty, oversized and secret-shaped bodies without writ
     assert.equal(existsSync(join(root, 'events', 'audit.jsonl')), false);
     writeTodo(root, 'persona-1', 'x'.repeat(8 * 1024), 'developer');
     assert.equal(readTodo(root, 'persona-1').length, 8 * 1024);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a failed audit append restores the previous note and leaves no first note', () => {
+  const root = temp();
+  try {
+    writeTodo(root, 'persona-1', 'Doing: the earlier note.', 'developer');
+    rmSync(join(root, 'events'), { recursive: true, force: true });
+    writeFileSync(join(root, 'events'), 'blocked');
+
+    assert.throws(() => writeTodo(root, 'persona-1', 'Doing: a replacement.', 'developer'));
+    assert.equal(readTodo(root, 'persona-1'), 'Doing: the earlier note.');
+
+    const fresh = temp();
+    try {
+      writeFileSync(join(fresh, 'events'), 'blocked');
+      assert.throws(() => writeTodo(fresh, 'persona-2', 'Doing: the first note.', 'developer'));
+      assert.equal(existsSync(personaTodoFile(fresh, 'persona-2')), false);
+    } finally {
+      rmSync(fresh, { recursive: true, force: true });
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
