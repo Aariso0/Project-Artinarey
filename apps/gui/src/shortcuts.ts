@@ -38,6 +38,21 @@ export function matchShortcut(event: KeyLike, modalOpen = false): Shortcut | nul
   return null;
 }
 
+/** The focus request is a state machine: one shortcut, one focus, then consumed. */
+export function nextChatFocusSignal(signal: number): number {
+  return signal + 1;
+}
+
+export function consumeChatFocusSignal(_signal: number): number {
+  return 0;
+}
+
+export function takeChatFocus(signal: number, focus: () => void, consumed: () => void): void {
+  if (signal <= 0) return;
+  focus();
+  consumed();
+}
+
 /** Ctrl+Enter is bound only to the Chat input; Enter keeps its normal form submit. */
 export function isChatSendShortcut(event: KeyLike, targetId?: string, modalOpen = false): boolean {
   return !modalOpen && plainCtrl(event) && event.key === 'Enter' && targetId === CHAT_INPUT_ID;

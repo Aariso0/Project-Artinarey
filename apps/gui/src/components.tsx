@@ -10,7 +10,7 @@ import type {
 import {
   Button, Chip, EmptyState, IconButton, Modal, Select, TextField, Toggle,
 } from './ui.tsx';
-import { CHAT_INPUT_ID, isChatSendShortcut } from './shortcuts.ts';
+import { CHAT_INPUT_ID, isChatSendShortcut, takeChatFocus } from './shortcuts.ts';
 import { isChatSessionStart } from '../../../packages/core/src/reply.ts';
 
 export const STANDARD_ROLES = ['senior-dev', 'developer', 'researcher', 'tester'] as const;
@@ -316,7 +316,7 @@ export function ApprovalsView({ approvals, onDecide, busy = false }: {
   );
 }
 
-export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, modalOpen = false }: {
+export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, onFocusHandled, modalOpen = false }: {
   replies: GuiChatReply[];
   roles: string[];
   selectedRole: string;
@@ -325,12 +325,13 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
   busy: boolean;
   inputRef?: RefObject<HTMLInputElement | null>;
   focusSignal?: number;
+  onFocusHandled?: () => void;
   modalOpen?: boolean;
 }) {
   const [draft, setDraft] = useState('');
   useEffect(() => {
-    if (focusSignal > 0) inputRef?.current?.focus();
-  }, [focusSignal, inputRef]);
+    takeChatFocus(focusSignal, () => inputRef?.current?.focus(), () => onFocusHandled?.());
+  }, [focusSignal, inputRef, onFocusHandled]);
   function submit() {
     const message = draft.trim();
     if (!message || !selectedRole || busy) return;

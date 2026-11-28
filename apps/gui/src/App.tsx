@@ -15,7 +15,8 @@ import {
 import { Button, ErrorBanner, Select, Skeleton, TabBar, type TabItem } from './ui.tsx';
 import { useMotionTransition } from './motion.ts';
 import {
-  WORKSPACE_TABS, createShortcutHandler, cycleWorkspaceTab, type WorkspaceTab,
+  WORKSPACE_TABS, consumeChatFocusSignal, createShortcutHandler, cycleWorkspaceTab,
+  nextChatFocusSignal, type WorkspaceTab,
 } from './shortcuts.ts';
 
 export type Snapshots = {
@@ -325,10 +326,14 @@ export function AppView({
     },
     focusChat: () => {
       onSection('chat');
-      setChatFocusSignal((signal) => signal + 1);
+      setChatFocusSignal(nextChatFocusSignal);
     },
     reconnect: onReconnect,
   }, () => modalOpen), [modalOpen, onSection, onReconnect]);
+
+  const chatFocusHandled = useCallback(() => {
+    setChatFocusSignal(consumeChatFocusSignal);
+  }, []);
 
   useEffect(() => {
     window.addEventListener('keydown', shortcutHandler);
@@ -513,6 +518,7 @@ export function AppView({
                   busy={chatBusy}
                   inputRef={chatInputRef}
                   focusSignal={chatFocusSignal}
+                  onFocusHandled={chatFocusHandled}
                   modalOpen={modalOpen}
                   onSend={(message, role) => {
                     setChatBusy(true);

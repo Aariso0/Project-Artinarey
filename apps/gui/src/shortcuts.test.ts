@@ -4,8 +4,9 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChatView } from './components.tsx';
 import {
-  CHAT_INPUT_ID, WORKSPACE_TABS, createShortcutHandler, cycleWorkspaceTab,
-  isChatSendShortcut, matchShortcut, type KeyLike,
+  CHAT_INPUT_ID, WORKSPACE_TABS, consumeChatFocusSignal, createShortcutHandler,
+  cycleWorkspaceTab, isChatSendShortcut, matchShortcut, nextChatFocusSignal, takeChatFocus,
+  type KeyLike,
 } from './shortcuts.ts';
 
 function key(value: string, extra: Partial<KeyLike> = {}): KeyLike {
@@ -111,6 +112,27 @@ test('the window handler acts once per shortcut and prevents each handled defaul
   assert.deepEqual(calls.slice(5), ['reconnect'], 'reconnect still runs while a dialog is open');
   assert.equal(blocked.prevented(), 0);
   assert.equal(allowed.prevented(), 1);
+});
+
+test('a Chat focus request is one-shot so sidebar re-entry does not refocus', () => {
+  let signal = 0;
+  const focused: string[] = [];
+  const request = () => { signal = nextChatFocusSignal(signal); };
+  const deliver = () => takeChatFocus(
+    signal,
+    () => { focused.push('focus'); },
+    () => { signal = consumeChatFocusSignal(signal); },
+  );
+
+  request();
+  deliver();
+  deliver();
+  assert.deepEqual(focused, ['focus'], 'the second render after focus does not refocus');
+
+  request();
+  deliver();
+  assert.deepEqual(focused, ['focus', 'focus'], 'a later shortcut can request focus again');
+  assert.equal(signal, 0);
 });
 
 test('the Chat composer exposes the input used by the focus and send bindings', () => {
