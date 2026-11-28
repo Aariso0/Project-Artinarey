@@ -391,7 +391,7 @@ test('the reconnect action shows connected, skipped and typed error results', as
   assert.deepEqual(connected, ['MCP reconnected. OpenCode config: /tmp/opencode.json']);
 
   const skipped: string[] = [];
-  const cleared: DaemonError[] = [];
+  const cleared: Array<DaemonError | null> = [];
   await reconnectMcp(
     createApi(async () => ({
       status: 'skipped', reason: 'invalid_config', file: '/tmp/opencode.json',
@@ -403,9 +403,9 @@ test('the reconnect action shows connected, skipped and typed error results', as
     reconnectNotice({ status: 'skipped', reason: 'invalid_config', file: '/tmp/opencode.json' }),
   ]);
   assert.match(skipped[0]!, /invalid OpenCode config at \/tmp\/opencode\.json/);
-  assert.deepEqual(cleared, [{ code: '', message: '' }]);
+  assert.deepEqual(cleared, [null]);
 
-  const errors: DaemonError[] = [];
+  const errors: Array<DaemonError | null> = [];
   await reconnectMcp(
     createApi(async () => ({ ok: false, error: { code: 'INVALID_REQUEST', message: 'rejected' } })),
     () => {},

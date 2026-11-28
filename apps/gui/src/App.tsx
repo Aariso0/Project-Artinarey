@@ -96,11 +96,11 @@ export function reconnectNotice(result: GuiReconnectResult): string {
 export async function reconnectMcp(
   api: GuiApi,
   onNotice: (message: string) => void,
-  onError: (error: DaemonError) => void,
+  onError: (error: DaemonError | null) => void,
 ): Promise<void> {
   try {
     const result = await api.reconnectOpencode();
-    onError({ code: '', message: '' });
+    onError(null);
     onNotice(reconnectNotice(result));
   } catch (err) {
     onError(typedError(err));
@@ -595,8 +595,8 @@ export function App({ api, initial, initialError }: AppProps) {
     [loadAll],
   );
 
-  const clearError = useCallback((next: DaemonError) => {
-    setError(next.code && next.message ? next : null);
+  const clearError = useCallback((next: DaemonError | null) => {
+    setError(next?.code && next.message ? next : null);
   }, []);
 
   const reconnect = useCallback(() => {

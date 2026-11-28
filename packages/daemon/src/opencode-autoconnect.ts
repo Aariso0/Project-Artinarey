@@ -2,8 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  atomicWrite, connectOpencodeAt, opencodeConfigIsCurrent, opencodeGlobalConfigPath,
-  opencodeInstalled, readOpencodeConfig, resolveXdgPaths,
+  atomicWrite, connectOpencodeAt, InvalidOpencodeConfigError, opencodeConfigIsCurrent,
+  opencodeGlobalConfigPath, opencodeInstalled, readOpencodeConfig, resolveXdgPaths,
 } from '@artinarey/core';
 
 export type AutoConnectResult = {
@@ -79,8 +79,10 @@ export function autoConnectOpencode(
 
   try {
     connectOpencodeAt(file, command);
-  } catch {
-    // A malformed user config must not stop the daemon from starting.
+  } catch (err) {
+    // Only an unusable user config is a skip. Write failures stay errors;
+    // the sidecar's own guard keeps them from stopping the daemon.
+    if (!(err instanceof InvalidOpencodeConfigError)) throw err;
     return { status: 'skipped', reason: 'invalid_config', file };
   }
   atomicWrite(markerFile, `${JSON.stringify({ version, file, command }, null, 2)}\n`);
