@@ -1616,6 +1616,58 @@ test('startup approval recovery keeps a running Chat task open', async () => {
   }
 });
 
+test('adoption isolates an unreadable Chat journal and continues to other projects', () => {
+  const s = setup();
+  try {
+    const firstTaskId = chatTaskWithLease(s);
+    mkdirSync(join(s.paths.cacheRoot, s.project.id), { recursive: true });
+    writeFileSync(join(s.paths.cacheRoot, s.project.id, 'sessions.jsonl'), JSON.stringify({
+      id: newId(), projectId: s.project.id, worktreeId: s.worktreeIds[1],
+      personaId: s.devs[0], vendor: 'opencode', vendorSessionId: 'v-first',
+      pid: 99999999, startedAt: 'now', endedAt: 'now', status: 'failed',
+      logFile: '/tmp/log', chatTaskId: firstTaskId,
+    }) + '\n');
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+
+    const other = s.registry.projects.create({
+      name: 'Other', repoCommonDir: '/r/.git', storeDir: join(s.root, 'other-store'),
+    });
+    mkdirSync(other.storeDir, { recursive: true });
+    const otherTaskId = newId();
+    createTask(other.storeDir, {
+      id: otherTaskId, projectId: other.id, title: 'Chat with dev0', scope: ['**/*'],
+      assignee: 'dev0', status: 'in_progress', worktreeId: newId(), branch: null,
+      createdAt: new Date().toISOString(),
+    });
+    claimShared(other.storeDir, otherTaskId, ['package.json']);
+    mkdirSync(join(s.paths.cacheRoot, other.id), { recursive: true });
+    writeFileSync(join(s.paths.cacheRoot, other.id, 'sessions.jsonl'), JSON.stringify({
+      id: newId(), projectId: other.id, worktreeId: newId(), personaId: s.devs[0],
+      vendor: 'opencode', vendorSessionId: 'v-other', pid: 99999999,
+      startedAt: 'now', endedAt: 'now', status: 'failed', logFile: '/tmp/log',
+      chatTaskId: otherTaskId,
+    }) + '\n');
+
+    assert.doesNotThrow(() => s.supervisor.adopt());
+    assert.equal(readTasks(other.storeDir).find((row) => row.id === otherTaskId)?.status, 'done');
+    assert.equal(sharedOwners(other.storeDir).has('package.json'), false);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), firstTaskId);
+    assert.equal(s.timers.handles.length, 1, 'the failed project is queued for retry');
+
+    rmSync(tasksFile, { recursive: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const retry = s.timers.handles[0] as { callback: () => void };
+    retry.callback();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === firstTaskId)?.status,
+      'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('adoption settles the Chat task for a dead session', () => {
   const s = setup();
   try {
@@ -1639,7 +1691,7 @@ test('a failed Chat settlement is retried after restart from its terminal summar
     const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
     renameSync(tasksFile, `${tasksFile}.saved`);
     mkdirSync(tasksFile);
-    assert.throws(() => s.supervisor.adopt(), { code: 'EISDIR' });
+    assert.doesNotThrow(() => s.supervisor.adopt(), 'startup isolates the unreadable journal');
     rmSync(tasksFile, { recursive: true });
     renameSync(`${tasksFile}.saved`, tasksFile);
 

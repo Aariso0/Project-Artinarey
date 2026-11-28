@@ -160,6 +160,8 @@ export class SessionSupervisor {
   /** Chat tasks whose vendor execution may still be live; settled after a confirmed stop. */
   private readonly activeChatTasks = new Set<string>();
   private readonly chatSettlementRetries = new Set<string>();
+  /** Projects whose startup settlement could not read their journals. */
+  private readonly startupRetries = new Set<string>();
 
   constructor(options: SupervisorOptions) {
     this.registry = options.registry;
@@ -301,17 +303,59 @@ export class SessionSupervisor {
   /** Dead handles are failed once at startup; live ones keep their registry session. */
   adopt(): void {
     for (const project of this.registry.projects.list()) {
-      const file = this.summaryFile(project.id);
-      for (const session of readSessions(file)) {
-        if (session.status !== 'running') continue;
-        if (isProcessAlive(session.pid)) continue;
-        endSession(file, session.id, 'failed');
-        this.registry.sessions.end(session.id, new Date().toISOString());
-        this.settleChatTask(project.storeDir, project.id, session.chatTaskId);
+      try {
+        this.adoptProject(project.id, project.storeDir);
+      } catch {
+        // One project's unreadable journal must not stop the others; retry it later.
+        this.scheduleStartupRetry(project.id);
       }
-      this.retryTerminalChatTasks(project.id);
-      this.settleResolvedApprovalChatTasks(project.id);
     }
+  }
+
+  private adoptProject(projectId: string, storeDir: string): void {
+    const file = this.summaryFile(projectId);
+    const summaries = readSessions(file);
+    for (const session of summaries) {
+      if (session.status !== 'running') continue;
+      if (isProcessAlive(session.pid)) continue;
+      endSession(file, session.id, 'failed');
+      this.registry.sessions.end(session.id, new Date().toISOString());
+      try {
+        this.settleChatTask(storeDir, projectId, session.chatTaskId);
+      } catch {
+        // settleChatTask has queued this task's own retry.
+      }
+    }
+    // Only load settlement state when a terminal Chat summary actually needs it.
+    if (summaries.some((session) => session.status !== 'running' && session.chatTaskId)) {
+      try {
+        this.retryTerminalChatTasks(projectId);
+      } catch {
+        this.scheduleStartupRetry(projectId);
+      }
+    }
+    try {
+      this.settleResolvedApprovalChatTasks(projectId);
+    } catch {
+      this.scheduleStartupRetry(projectId);
+    }
+  }
+
+  /** Retry a whole project's startup recovery when its journals were unavailable. */
+  private scheduleStartupRetry(projectId: string): void {
+    if (this.startupRetries.has(projectId)) return;
+    this.startupRetries.add(projectId);
+    const handle = this.timers.set(() => {
+      this.startupRetries.delete(projectId);
+      const project = this.registry.projects.list().find((row) => row.id === projectId);
+      if (!project) return;
+      try {
+        this.adoptProject(projectId, project.storeDir);
+      } catch {
+        this.scheduleStartupRetry(projectId);
+      }
+    }, 5_000);
+    if (this.timers === defaultTimers) (handle as NodeJS.Timeout).unref();
   }
 
   sessions(projectId: string): SessionSummary[] {
