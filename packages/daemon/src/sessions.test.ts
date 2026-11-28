@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   claimShared, createPersona, createTask, newId, openRegistry, readPersona, readTasks, readTodo,
-  resolveXdgPaths, sharedOwners, uncoveredFiles, updateTask, writeMarker, writePersona, writeTodo,
+  releaseShared, resolveXdgPaths, sharedOwners, uncoveredFiles, updateTask, writeMarker,
+  writePersona, writeTodo,
   type Identity,
 } from '@artinarey/core';
 import {
@@ -905,6 +906,57 @@ test('a user Chat start refuses an occupied worktree and a live persona with typ
     if (live.ok) return;
     assert.equal(live.code, 'LEASE_OVERLAP', 'the active worktree-wide lease blocks a second start');
     assert.equal(s.adapter.sessions.length, 1);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a Chat start ignores unfinished work in another worktree', async () => {
+  const s = setup(3);
+  try {
+    prepareChatPersona(s);
+    const result = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(result.ok, true, result.ok ? '' : `${result.code}: ${result.message}`);
+    if (!result.ok) return;
+    assert.equal(result.session.worktreeId, s.worktreeIds[1]);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a Chat start still refuses pending work in its home worktree', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    createTask(s.project.storeDir, {
+      id: newId(), projectId: s.project.id, title: 'Other persona work', scope: ['src/**'],
+      assignee: 'senior-dev', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+      branch: null, createdAt: new Date().toISOString(),
+    });
+    const blocked = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'LEASE_OVERLAP');
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a Chat start still serialises a shared file claimed in another worktree', async () => {
+  const s = setup(3);
+  try {
+    prepareChatPersona(s);
+    claimShared(s.project.storeDir, 'T-1', ['package.json']);
+    const blocked = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'LEASE_OVERLAP');
+    assert.equal(s.adapter.sessions.length, 0);
+
+    releaseShared(s.project.storeDir, 'T-1');
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
   } finally {
     cleanup(s);
   }

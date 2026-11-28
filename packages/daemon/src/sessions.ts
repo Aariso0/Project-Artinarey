@@ -477,7 +477,7 @@ export class SessionSupervisor {
     const taskId = newId();
     const scope = ['**/*'];
     try {
-      assertScopeAvailable(storeDir, scope);
+      assertScopeAvailable(storeDir, scope, undefined, worktree.id);
       createTask(storeDir, {
         id: taskId, projectId, title: `Chat with ${persona.role}`, scope,
         assignee: persona.role, status: 'in_progress', worktreeId: worktree.id,

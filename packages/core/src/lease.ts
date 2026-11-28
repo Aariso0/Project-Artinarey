@@ -246,9 +246,17 @@ export function releaseShared(storeDir: string, taskId: string): void {
 }
 
 /** Refuse a scope that collides with another active lease or a held shared file. */
-export function assertScopeAvailable(storeDir: string, scope: string[], excludeTaskId?: string): void {
+export function assertScopeAvailable(
+  storeDir: string,
+  scope: string[],
+  excludeTaskId?: string,
+  worktreeId?: string,
+): void {
   for (const other of activeTasks(storeDir)) {
     if (other.id === excludeTaskId) continue;
+    // A worktree-bound claim only competes with work in that worktree. Shared
+    // files below remain global, regardless of which worktree claimed them.
+    if (worktreeId !== undefined && other.worktreeId !== worktreeId) continue;
     const result = scopeOverlap(scope, other.scope);
     if (result.overlap) {
       throw new ArtinareyError('LEASE_OVERLAP',
