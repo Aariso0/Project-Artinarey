@@ -2,11 +2,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import {
-  approvalFingerprint, appendSession, ArtinareyError, buildFirstPrompt, claimPersona,
-  createApproval, endSession, getAutoApprove, isProcessAlive, newId, pendingApproval, readApprovals,
-  readPersona, readRoleCard, readSessions, readTasks, resolveApproval,
-  resolveIdentity, riskyReasons, rollbackFailedClaim, sessionLogFile, setAutoApprove,
-  updateTask, type Approval, type ApprovalKind, type ArtinareyErrorCode, type Identity,
+  approvalFingerprint, appendSession, ArtinareyError, assertScopeAvailable, buildFirstPrompt,
+  claimPersona, claimShared, createApproval, createTask, endSession, getAutoApprove, isProcessAlive,
+  newId, pendingApproval, readApprovals, readPersona, readRoleCard, readSessions, readTasks,
+  readTodo, releaseShared, resolveApproval, resolveIdentity, riskyReasons, rollbackFailedClaim,
+  sessionLogFile, setAutoApprove, updateTask, type Approval, type ApprovalKind,
+  type ArtinareyErrorCode, type Identity,
   type Registry, type SessionSummary, type XdgPaths,
 } from '@artinarey/core';
 
@@ -24,6 +25,8 @@ export type SpawnRequest = {
   task_id: string;
   vendor?: string;
   worktree_id?: string;
+  /** User Chat message, delivered with the first prompt of a new session. */
+  user_message?: string;
 };
 
 export type SpawnResult =
@@ -222,18 +225,32 @@ export class SessionSupervisor {
     if (decision === 'approved' && resolved.kind === 'spawn_cap' && resolved.payload) {
       const caller = this.callerFromPayload(resolved);
       result.spawn = await this.requestSession(caller, resolved.payload as unknown as SpawnRequest,
-        { approved: true });
+        { approved: true, userAuthorized: resolved.payload?.user_authorized === true });
     }
     return result;
   }
 
   private callerFromPayload(approval: Approval): Identity {
     const payload = approval.payload ?? {};
-    const personaId = String(payload.caller_persona_id ?? '');
     const worktreeId = String(payload.caller_worktree_id ?? '');
-    const persona = this.registry.personas.get(personaId);
     const worktree = this.registry.worktrees.list(approval.projectId)
       .find((wt) => wt.id === worktreeId);
+    if (payload.user_authorized === true) {
+      // A user-approved Chat spawn has no agent caller to restore.
+      if (!worktree) {
+        throw new ArtinareyError('NOT_FOUND', 'the approving worktree no longer exists');
+      }
+      return {
+        projectId: approval.projectId,
+        worktreeId: worktree.id,
+        markerDir: worktree.path,
+        storeDir: this.storeOf(approval.projectId),
+        personaId: null,
+        role: 'user',
+      };
+    }
+    const personaId = String(payload.caller_persona_id ?? '');
+    const persona = this.registry.personas.get(personaId);
     if (!persona || !worktree) {
       throw new ArtinareyError('NOT_FOUND', 'the approving session context no longer exists');
     }
@@ -328,6 +345,7 @@ export class SessionSupervisor {
     caller: Identity,
     kind: 'active_worktree' | 'pending_work',
     summary: string,
+    userAuthorized: boolean,
   ): SpawnResult {
     const storeDir = this.storeOf(caller.projectId);
     const key = { projectId: caller.projectId, kind, worktreeId: input.worktree_id ?? null };
@@ -337,20 +355,73 @@ export class SessionSupervisor {
       id: newId(),
       personaId: input.persona_id ?? input.role ?? null,
       summary,
-      payload: { ...input, caller_persona_id: caller.personaId,
-        caller_worktree_id: caller.worktreeId },
+      payload: { ...input, caller_persona_id: userAuthorized ? null : caller.personaId,
+        caller_worktree_id: caller.worktreeId, user_authorized: userAuthorized },
     });
     if (!existing) this.schedule(approval.id, summary);
     return fail('NEEDS_CONFIRMATION',
       `Only the user may approve this session (approval ${approval.id}): ${summary}`, approval.id);
   }
 
+  /**
+   * User-authorized Chat entry: launch the persona in its home worktree through
+   * the same spawn path, with a worktree-wide lease carrying the user's message.
+   */
+  async startForUser(projectId: string, personaId: string, message: string): Promise<SpawnResult> {
+    const storeDir = this.storeOf(projectId);
+    const persona = this.registry.personas.get(personaId);
+    if (!persona || persona.projectId !== projectId) {
+      return fail('NOT_FOUND', `unknown persona: ${personaId}`);
+    }
+    const home = readPersona(storeDir, personaId).home_worktree_id;
+    if (!home) return fail('NOT_FOUND', `${persona.role} has no home worktree`);
+    const worktree = this.registry.worktrees.list(projectId).find((wt) => wt.id === home);
+    if (!worktree) return fail('NOT_FOUND', 'the persona home worktree is not registered');
+    // Chat is a user action: an occupied home worktree is a refusal, not a
+    // pending approval for the user to grant to themselves.
+    const occupied = this.registry.bindings.forWorktree(worktree.id);
+    if (occupied && occupied.id !== personaId) {
+      return fail('DIRECTORY_BUSY',
+        `${worktree.path} is bound to ${occupied.role}; stop or release it first`);
+    }
+
+    const caller: Identity = {
+      projectId, worktreeId: worktree.id, markerDir: worktree.path,
+      storeDir, personaId: null, role: 'user',
+    };
+    const taskId = newId();
+    const scope = ['**/*'];
+    try {
+      assertScopeAvailable(storeDir, scope);
+      createTask(storeDir, {
+        id: taskId, projectId, title: `Chat with ${persona.role}`, scope,
+        assignee: persona.role, status: 'in_progress', worktreeId: worktree.id,
+        branch: worktree.branch, createdAt: new Date().toISOString(),
+      });
+      claimShared(storeDir, taskId, scope);
+    } catch (err) {
+      const e = err as { code?: ArtinareyErrorCode; message?: string };
+      return fail(e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
+    }
+
+    const result = await this.requestSession(caller, {
+      persona_id: personaId, task_id: taskId, worktree_id: worktree.id, user_message: message,
+    }, { userAuthorized: true });
+    if (!result.ok && !result.approvalId) {
+      // Nothing launched: release the lease so a later Chat can retry.
+      updateTask(storeDir, taskId, { status: 'done' });
+      releaseShared(storeDir, taskId);
+    }
+    return result;
+  }
+
   async requestSession(
     caller: Identity,
     input: SpawnRequest,
-    options: { approved?: boolean } = {},
+    options: { approved?: boolean; userAuthorized?: boolean } = {},
   ): Promise<SpawnResult> {
-    if (caller.role !== 'senior-dev') {
+    // The GUI is a separate user-authorized door; it never impersonates a persona.
+    if (!options.userAuthorized && caller.role !== 'senior-dev') {
       return fail('FORBIDDEN_ROLE', 'only the senior dev may request sessions');
     }
     const storeDir = this.storeOf(caller.projectId);
@@ -385,13 +456,14 @@ export class SessionSupervisor {
     const bound = this.registry.bindings.forWorktree(worktree.id);
     if (bound && bound.id !== persona.id) {
       return this.blockingApproval(input, caller, 'active_worktree',
-        `${worktree.path} is active as ${bound.role}; stop or release it first`);
+        `${worktree.path} is active as ${bound.role}; stop or release it first`,
+        Boolean(options.userAuthorized));
     }
     const pending = readTasks(storeDir).some((t) => t.worktreeId === worktree.id
       && t.status !== 'done' && t.assignee !== persona.role);
     if (pending) {
       return this.blockingApproval(input, caller, 'pending_work',
-        `${worktree.path} has pending work for another persona`);
+        `${worktree.path} has pending work for another persona`, Boolean(options.userAuthorized));
     }
     const liveElsewhere = this.registry.sessions.list(caller.projectId)
       .some((session) => !session.endedAt && session.personaId === persona.id)
@@ -405,8 +477,8 @@ export class SessionSupervisor {
         id: newId(), projectId: caller.projectId, kind: 'spawn_cap',
         worktreeId: worktree.id, personaId: persona.id,
         summary: `Spawn cap ${this.spawnCap} reached; ${persona.role} waits for user approval`,
-        payload: { ...input, caller_persona_id: caller.personaId,
-          caller_worktree_id: caller.worktreeId },
+        payload: { ...input, caller_persona_id: options.userAuthorized ? null : caller.personaId,
+          caller_worktree_id: caller.worktreeId, user_authorized: Boolean(options.userAuthorized) },
       });
       if (!existing) this.schedule(approval.id, approval.summary);
       return fail('CAP_REACHED',
@@ -503,8 +575,10 @@ export class SessionSupervisor {
       const prompt = buildFirstPrompt({
         role: persona.role,
         roleCard: readRoleCard(this.rolesDir, persona.role),
+        todo: readTodo(storeDir, persona.id),
         handoff: existsSync(handoffFile) ? readFileSync(handoffFile, 'utf8').trim() : '',
         task: { id: task.id, title: task.title, scope: task.scope, body: '' },
+        message: input.user_message,
       });
       appendFileSync(logFile, `> first prompt (session ${vendorSessionId})\n${prompt}\n`);
       await this.adapter.sendPrompt(serve, vendorSessionId, prompt, `${sessionId}-first`);

@@ -4,8 +4,9 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createPersona, createTask, newId, openRegistry, readPersona, readTasks, resolveXdgPaths,
-  writeMarker, type Identity,
+  createPersona, createTask, newId, openRegistry, readPersona, readTasks, readTodo,
+  resolveXdgPaths, uncoveredFiles, updateTask, writeMarker, writePersona, writeTodo,
+  type Identity,
 } from '@artinarey/core';
 import {
   SessionSupervisor, spawnNotifier, type Notifier, type SessionAdapter, type TimerApi,
@@ -772,6 +773,95 @@ test('reading summaries reconciles rows whose registry session has already ended
     assert.equal(sessions.find((x) => x.id === staleId)?.status, 'failed');
     assert.ok(sessions.find((x) => x.id === staleId)?.endedAt);
     assert.equal(sessions.find((x) => x.id === liveId)?.status, 'running');
+  } finally {
+    cleanup(s);
+  }
+});
+
+/** Chat uses the persona's home worktree, without the senior dev's seeded task. */
+function prepareChatPersona(s: ReturnType<typeof setup>, index = 0): void {
+  const personaId = s.devs[index]!;
+  writePersona(s.project.storeDir, personaId, {
+    ...readPersona(s.project.storeDir, personaId), home_worktree_id: s.worktreeIds[index + 1]!,
+  });
+  updateTask(s.project.storeDir, `T-${index}`, { status: 'done' });
+}
+
+test('a user Chat start reuses the supervisor with the todo and message in the first prompt', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    writeTodo(s.project.storeDir, s.devs[0]!, 'Doing: the gate.\nDone: tests.\nNext: Chat.', 'dev0');
+    const result = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'Please finish the gate.');
+    assert.equal(result.ok, true, result.ok ? '' : `${result.code}: ${result.message}`);
+    if (!result.ok) return;
+    assert.equal(result.session.personaId, s.devs[0]);
+    assert.equal(result.session.worktreeId, s.worktreeIds[1]);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
+
+    const prompt = s.adapter.prompts[0]!.text;
+    assert.ok(prompt.startsWith('You are Dev 0.\n\n## Persona todo\nDoing: the gate.'));
+    assert.match(prompt, /## User message\nPlease finish the gate\./);
+    assert.match(prompt, /## Task \S+: Chat with dev0/);
+    assert.match(prompt, /## Scope \(your lease\)\n- \*\*\/\*/);
+    assert.match(prompt, /[Cc]all `check_in` first/);
+    assert.match(prompt, /Check `inbox` at task start and end\./);
+    assert.equal(readTodo(s.project.storeDir, s.devs[0]!), 'Doing: the gate.\nDone: tests.\nNext: Chat.');
+
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.deepEqual(task!.scope, ['**/*']);
+    assert.equal(task!.worktreeId, s.worktreeIds[1]);
+    assert.deepEqual(uncoveredFiles([task!], ['package.json', 'src/nested/file.ts', 'docs/readme.md']), []);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a user Chat start refuses an occupied worktree and a live persona with typed errors', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    s.registry.bindings.bind(s.caller.personaId!, s.worktreeIds[1]!);
+    const blocked = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'DIRECTORY_BUSY');
+    assert.equal(s.adapter.sessions.length, 0, 'no second session was launched');
+
+    // Once the directory is free, a Chat session starts normally.
+    s.registry.bindings.release(s.caller.personaId!);
+    const first = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : first.message);
+    const live = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'again');
+    assert.equal(live.ok, false);
+    if (live.ok) return;
+    assert.equal(live.code, 'LEASE_OVERLAP', 'the active worktree-wide lease blocks a second start');
+    assert.equal(s.adapter.sessions.length, 1);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a user Chat start over the cap stays a typed approval and resumes for the user', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), notifier: s.notifier,
+      timers: s.timers, spawnCap: 0,
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.equal(capped.code, 'CAP_REACHED');
+    assert.ok(capped.approvalId);
+    assert.equal(s.adapter.sessions.length, 0);
+
+    const approved = await supervisor.approve(capped.approvalId!, 'approved', 'user');
+    assert.equal(approved.spawn?.ok, true, approved.spawn?.ok ? '' : approved.spawn?.message);
+    assert.equal(s.adapter.prompts[0]?.text.includes('## User message\nhello'), true);
   } finally {
     cleanup(s);
   }
