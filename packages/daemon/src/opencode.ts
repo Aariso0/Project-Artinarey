@@ -247,7 +247,13 @@ export class OpencodeAdapter {
         throw new ArtinareyError('STORE_OFFLINE',
           `opencode ${method} ${path} failed with HTTP ${response.status}`);
       }
-      return await response.json();
+      const payload = await response.json();
+      // Newer OpenCode servers wrap successful results in { data: ... }; older
+      // ones return the result directly. Accept both shapes.
+      if (payload && typeof payload === 'object' && 'data' in payload) {
+        return (payload as { data: unknown }).data;
+      }
+      return payload;
     } catch (err) {
       if (err instanceof ArtinareyError) throw err;
       throw new ArtinareyError('STORE_OFFLINE',
