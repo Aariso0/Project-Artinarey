@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHAT_SENT_TEXT, chatStartedText, fail, isChatSessionStart, ok,
+  CHAT_SENT_TEXT, chatAwaitingApprovalText, chatStartedText, fail,
+  isChatAwaitingApproval, isChatSessionStart, ok,
 } from './reply.ts';
 
 test('ok ends with unread and a single next action', () => {
@@ -45,6 +46,14 @@ test('Chat reply text has fixed forms that classify a started session', () => {
   assert.equal(isChatSessionStart(chatStartedText('s1'), 's1'), true);
   assert.equal(isChatSessionStart(CHAT_SENT_TEXT, 's1'), false);
   assert.equal(isChatSessionStart('Started work but sent to the session.', 's1'), false);
+});
+
+test('an approval-waiting Chat reply is classified by its approval id', () => {
+  const text = chatAwaitingApprovalText('a-1');
+  assert.match(text, /awaiting approval a-1/i);
+  assert.equal(isChatAwaitingApproval(text, 'a-1'), true);
+  assert.equal(isChatAwaitingApproval(text, 'a-2'), false);
+  assert.equal(isChatAwaitingApproval(CHAT_SENT_TEXT, 'a-1'), false);
 });
 
 test('every §18 error code has a distinct instruction', () => {

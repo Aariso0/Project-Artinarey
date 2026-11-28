@@ -60,6 +60,7 @@ export type GuiChatReply = {
   queued: false;
   copiedTo: null;
   sessionId: string;
+  approvalId?: string;
 };
 
 export type GuiStorage = {

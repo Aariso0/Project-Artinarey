@@ -13,7 +13,7 @@ import {
 import { CHAT_INPUT_ID, isChatSendShortcut, takeChatFocus } from './shortcuts.ts';
 // Shared with the daemon so Chat keeps one reply form; the window declares no
 // package dependency on core, so the helper is imported by path.
-import { isChatSessionStart } from '../../../packages/core/src/reply.ts';
+import { isChatAwaitingApproval, isChatSessionStart } from '../../../packages/core/src/reply.ts';
 
 export const STANDARD_ROLES = ['senior-dev', 'developer', 'researcher', 'tester'] as const;
 
@@ -350,7 +350,9 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
             <div className="chat-reply" key={reply.id}>
               <p>{reply.text}</p>
               <span className="chat-meta">
-                {isChatSessionStart(reply.text, reply.sessionId) ? 'started session' : 'sent to session'}
+                {reply.approvalId && isChatAwaitingApproval(reply.text, reply.approvalId)
+                  ? 'awaiting approval'
+                  : isChatSessionStart(reply.text, reply.sessionId) ? 'started session' : 'sent to session'}
               </span>
             </div>
           ))}

@@ -13,7 +13,9 @@ import {
   type ScopeState, type Snapshots,
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
-import { CHAT_SENT_TEXT, chatStartedText } from '../../../packages/core/src/reply.ts';
+import {
+  CHAT_SENT_TEXT, chatAwaitingApprovalText, chatStartedText,
+} from '../../../packages/core/src/reply.ts';
 import {
   ApprovalsView, AuditView, ChatView, canCreatePersona, newPersonaRoleOptions,
   PreMergeView, SessionsView, STANDARD_ROLES, StorageView, TasksView,
@@ -549,6 +551,20 @@ test('ChatView remounts per project so an unsent draft cannot cross projects', (
   const start = source.indexOf('<ChatView');
   const element = source.slice(start, source.indexOf('/>', start));
   assert.match(element, /key=\{projectId\}/);
+});
+
+test('ChatView labels an approval-waiting reply without calling it delivered', () => {
+  const chat = renderView(createElement(ChatView, {
+    replies: [{
+      id: 'pending', text: chatAwaitingApprovalText('a-1'), queued: false as const,
+      copiedTo: null, sessionId: '', approvalId: 'a-1',
+    }],
+    roles: ['dev0'], selectedRole: 'dev0', onSelectRole: () => {},
+    onSend: async () => true, busy: false,
+  }));
+  assert.match(chat, /awaiting approval a-1/i);
+  assert.match(chat, /awaiting approval<\/span>/);
+  assert.doesNotMatch(chat, /sent to session/);
 });
 
 test('the Chat composer clears its draft only after delivery succeeds without further edits', () => {

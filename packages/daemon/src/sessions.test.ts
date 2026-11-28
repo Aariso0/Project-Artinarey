@@ -251,6 +251,7 @@ test('the cap holds at three: the fourth spawn needs user approval and then resu
     assert.equal(blocked.ok, false);
     if (blocked.ok) return;
     assert.equal(blocked.code, 'CAP_REACHED');
+    assert.equal(blocked.pending, undefined, 'agent approvals stay errors, not pending delivery');
     assert.match(blocked.message, /token consumption/);
     assert.ok(blocked.approvalId);
     assert.equal(s.adapter.sessions.length, 3);
@@ -1031,7 +1032,9 @@ test('a user Chat start over the cap stays a typed approval and resumes for the 
     assert.equal(capped.ok, false);
     if (capped.ok) return;
     assert.equal(capped.code, 'CAP_REACHED');
+    assert.equal(capped.pending, true, 'a user Chat is pending delivery, not an error');
     assert.ok(capped.approvalId);
+    assert.match(capped.message, /awaiting approval/i);
     assert.equal(s.adapter.sessions.length, 0);
 
     const approved = await supervisor.approve(capped.approvalId!, 'approved', 'user');

@@ -31,7 +31,7 @@ export type SpawnRequest = {
 
 export type SpawnResult =
   | { ok: true; session: SessionSummary; vendorSessionId: string; message: string }
-  | { ok: false; code: ArtinareyErrorCode; approvalId?: string; message: string };
+  | { ok: false; code: ArtinareyErrorCode; approvalId?: string; message: string; pending?: true };
 
 export type PermissionRequest = {
   projectId: string;
@@ -106,6 +106,15 @@ const defaultTimers: TimerApi = {
 
 function fail(code: ArtinareyErrorCode, message: string, approvalId?: string): SpawnResult {
   return { ok: false, code, message, ...(approvalId ? { approvalId } : {}) };
+}
+
+/** A user Chat held by an approval keeps the text; it is not a failed delivery. */
+function pendingApprovalResult(
+  code: ArtinareyErrorCode,
+  message: string,
+  approvalId: string,
+): SpawnResult {
+  return { ok: false, pending: true, code, message, approvalId };
 }
 
 /** One consistent view of the journals a Chat settlement pass needs. */
@@ -667,9 +676,12 @@ export class SessionSupervisor {
           caller_worktree_id: caller.worktreeId, user_authorized: Boolean(options.userAuthorized) },
       });
       if (!existing) this.schedule(approval.id, approval.summary);
-      return fail('CAP_REACHED',
-        `Spawn cap ${this.spawnCap} reached (token consumption rises with parallel sessions). Approval ${approval.id} is pending.`,
-        approval.id);
+      const message = `Spawn cap ${this.spawnCap} reached (token consumption rises with parallel sessions). Approval ${approval.id} is pending.`;
+      return options.userAuthorized
+        ? pendingApprovalResult('CAP_REACHED',
+          `Chat awaiting approval ${approval.id}; the message will be sent when it is approved.`,
+          approval.id)
+        : fail('CAP_REACHED', message, approval.id);
     }
 
     const target = resolveIdentity(this.registry, worktree.path);

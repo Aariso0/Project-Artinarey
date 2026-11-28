@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
-  ArtinareyError, branchChangedFiles, changedFiles, CHAT_SENT_TEXT, chatStartedText,
+  ArtinareyError, branchChangedFiles, changedFiles, chatAwaitingApprovalText,
+  CHAT_SENT_TEXT, chatStartedText,
   createPersona, getAutoApprove, listGitWorktrees, loadConfig, newId, queryMail, readApprovals,
   readSessions, readTasks,
   rehomePersona, resolveRepo, saveConfig, sessionLogFile, setAutoApprove,
@@ -113,6 +114,7 @@ export type GuiChatReply = {
   queued: false;
   copiedTo: null;
   sessionId: string;
+  approvalId?: string;
 };
 
 /** A skipped connection is a normal reply, not an RPC error. */
@@ -633,7 +635,15 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         }
 
         const result = await ctx.supervisor.startForUser(project.id, persona.id, message);
-        if (!result.ok) throw requestError(result.code, result.message);
+        if (!result.ok) {
+          if (result.pending && result.approvalId) {
+            return ok(request.id, {
+              id: newId(), text: chatAwaitingApprovalText(result.approvalId), queued: false,
+              copiedTo: null, sessionId: '', approvalId: result.approvalId,
+            });
+          }
+          throw requestError(result.code, result.message);
+        }
         return ok(request.id, {
           id: newId(), text: chatStartedText(result.session.id), queued: false,
           copiedTo: null, sessionId: result.session.id,

@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  appendJournal, appendSession, buildIndex, CHAT_SENT_TEXT, chatStartedText, createTask,
+  appendJournal, appendSession, buildIndex, CHAT_SENT_TEXT, chatAwaitingApprovalText,
+  chatStartedText, createTask,
   loadConfig, newId, openRegistry, readPersona, readSessions, resolveXdgPaths, serializeMail,
   sessionLogFile, writeMarker, type SessionSummary,
 } from '@artinarey/core';
@@ -522,6 +523,30 @@ test('gui.chat starts a supervisor session with a typed reply and no mail fallba
   }, capped);
   assert.equal(blocked.ok, false);
   if (!blocked.ok) assert.equal(blocked.error.code, 'CAP_REACHED');
+  assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
+});
+
+test('gui.chat reports a user Chat awaiting approval without throwing an error', async (t) => {
+  const s = setup();
+  track(t, s);
+  const pending = supervisorCtx(s, {
+    sessions: () => [],
+    startForUser: async () => ({
+      ok: false, pending: true, code: 'CAP_REACHED',
+      approvalId: 'a-pending',
+      message: 'Chat awaiting approval a-pending; the message will be sent when it is approved.',
+    }),
+  });
+  const response = await handleGuiRequest({
+    id: 'pending', method: 'gui.chat',
+    params: { projectId: s.project.id, role: 'dev0', message: 'hello' },
+  }, pending);
+  assert.equal(response.ok, true, response.ok ? '' : response.error.message);
+  assert.deepEqual(response.ok ? response.result : null, {
+    id: (response.ok ? response.result as { id: string } : null)?.id,
+    text: chatAwaitingApprovalText('a-pending'), queued: false, copiedTo: null,
+    sessionId: '', approvalId: 'a-pending',
+  });
   assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
 });
 
