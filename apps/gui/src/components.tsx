@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowsLeftRight, CheckCircle, ClockClockwise, FolderOpen, GitBranch, HardDrives,
   ListChecks, Warning,
@@ -10,6 +10,7 @@ import type {
 import {
   Button, Chip, EmptyState, IconButton, Modal, Select, TextField, Toggle,
 } from './ui.tsx';
+import { CHAT_INPUT_ID, isChatSendShortcut } from './shortcuts.ts';
 
 export const STANDARD_ROLES = ['senior-dev', 'developer', 'researcher', 'tester'] as const;
 
@@ -302,15 +303,21 @@ export function ApprovalsView({ approvals, onDecide, busy = false }: {
   );
 }
 
-export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy }: {
+export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, modalOpen = false }: {
   replies: GuiChatReply[];
   roles: string[];
   selectedRole: string;
   onSelectRole: (role: string) => void;
   onSend: (message: string, role: string) => void;
   busy: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  focusSignal?: number;
+  modalOpen?: boolean;
 }) {
   const [draft, setDraft] = useState('');
+  useEffect(() => {
+    if (focusSignal > 0) inputRef?.current?.focus();
+  }, [focusSignal, inputRef]);
   function submit() {
     const message = draft.trim();
     if (!message || !selectedRole || busy) return;
@@ -343,11 +350,18 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
           onChange={onSelectRole}
         />
         <TextField
-          id="chat-message"
+          id={CHAT_INPUT_ID}
           label="Message"
           value={draft}
           onChange={setDraft}
           placeholder="Ask the persona to do something…"
+          inputRef={inputRef}
+          onKeyDown={(event) => {
+            if (isChatSendShortcut(event, event.currentTarget.id, modalOpen)) {
+              event.preventDefault();
+              submit();
+            }
+          }}
         />
         <Button
           variant="primary"

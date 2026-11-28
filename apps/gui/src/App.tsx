@@ -14,6 +14,9 @@ import {
 } from './components.tsx';
 import { Button, ErrorBanner, Select, Skeleton, TabBar, type TabItem } from './ui.tsx';
 import { useMotionTransition } from './motion.ts';
+import {
+  WORKSPACE_TABS, createShortcutHandler, cycleWorkspaceTab, type WorkspaceTab,
+} from './shortcuts.ts';
 
 export type Snapshots = {
   projects: GuiProject[];
@@ -235,7 +238,7 @@ export function refreshLoadedScope(
 }
 
 type Section = 'workspace' | 'chat' | 'approvals' | 'storage';
-type TabValue = 'tasks' | 'sessions' | 'premerge' | 'audit';
+type TabValue = WorkspaceTab;
 
 type Blocker = { project: string; worktree: string; persona: string; action: string };
 type PendingChat = { message: string; role: string; decide: PendingChatDecide };
@@ -270,6 +273,8 @@ export function AppView({
   const [tab, setTab] = useState<TabValue>('tasks');
   const [replies, setReplies] = useState<GuiChatReply[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatFocusSignal, setChatFocusSignal] = useState(0);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [target, setTarget] = useState('');
   const [setup, setSetup] = useState(false);
@@ -287,6 +292,7 @@ export function AppView({
   const projectId = selectedProject?.id ?? '';
   const pending = approvalsPending(snapshots.approvals);
   const visibleMove = move && move.projectId === projectId ? move : null;
+  const modalOpen = setup || newWorktree || newPersona || pendingChat !== null || adopt || blocker !== null;
 
   useEffect(() => {
     setMove(null);
@@ -308,6 +314,25 @@ export function AppView({
     });
     return () => { active = false; };
   }, [api, section, projectId, onActionError]);
+
+  const shortcutHandler = useMemo(() => createShortcutHandler({
+    nextTab: () => setTab((current) => cycleWorkspaceTab(current, 1)),
+    previousTab: () => setTab((current) => cycleWorkspaceTab(current, -1)),
+    selectTab: (index) => {
+      const next = WORKSPACE_TABS[index];
+      if (next) setTab(next);
+    },
+    focusChat: () => {
+      onSection('chat');
+      setChatFocusSignal((signal) => signal + 1);
+    },
+    reconnect: onReconnect,
+  }, () => modalOpen), [modalOpen, onSection, onReconnect]);
+
+  useEffect(() => {
+    window.addEventListener('keydown', shortcutHandler);
+    return () => window.removeEventListener('keydown', shortcutHandler);
+  }, [shortcutHandler]);
 
   async function run(action: () => Promise<unknown>, success?: string) {
     setBusy(true);
@@ -485,6 +510,9 @@ export function AppView({
                   selectedRole={chatRole}
                   onSelectRole={setChatRole}
                   busy={chatBusy}
+                  inputRef={chatInputRef}
+                  focusSignal={chatFocusSignal}
+                  modalOpen={modalOpen}
                   onSend={(message, role) => {
                     setChatBusy(true);
                     void sendChatToPersona({
