@@ -18,7 +18,7 @@ export type OpenCodeConfig = Record<string, unknown> & {
 
 /** A user config that cannot be parsed is reported, never repaired by writing. */
 export class InvalidOpencodeConfigError extends Error {
-  public readonly code: 'invalid_config' = 'invalid_config';
+  public readonly code = 'invalid_config' as const;
 
   constructor(public readonly file: string) {
     super(`invalid OpenCode config: ${file}`);
