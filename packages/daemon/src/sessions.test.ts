@@ -24,7 +24,7 @@ type FakeAdapter = SessionAdapter & {
 };
 
 function fakeAdapter(): FakeAdapter {
-  const prompts: Array<{ sessionId: string; text: string }> = [];
+  const prompts: Array<{ sessionId: string; text: string; id?: string }> = [];
   const sessions: string[] = [];
   const interrupted: string[] = [];
   const state: ServeState = {
