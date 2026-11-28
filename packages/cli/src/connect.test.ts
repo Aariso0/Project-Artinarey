@@ -675,7 +675,7 @@ test('persona rehome refuses another project, unknown ids and missing arguments'
 
   const usage = await captureMain(['persona', 'rehome', 'dev-auth'], env, repo);
   assert.equal(usage.code, 2, usage.out);
-  assert.match(usage.err, /rehome <persona> <worktree>/);
+  assert.match(usage.err, /^usage: artinarey persona list \| new <role> \[name\] \| rehome <persona> <worktree>$/m);
   registry.close();
 });
 
