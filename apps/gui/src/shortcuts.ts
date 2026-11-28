@@ -44,7 +44,7 @@ export function nextChatFocusSignal(signal: number): number {
   return signal + 1;
 }
 
-export function consumeChatFocusSignal(_signal: number): number {
+export function consumeChatFocusSignal(): number {
   return 0;
 }
 

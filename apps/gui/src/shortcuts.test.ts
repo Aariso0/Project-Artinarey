@@ -141,7 +141,7 @@ test('a Chat focus request is one-shot so sidebar re-entry does not refocus', ()
   const deliver = () => takeChatFocus(
     signal,
     () => { focused.push('focus'); },
-    () => { signal = consumeChatFocusSignal(signal); },
+    () => { signal = consumeChatFocusSignal(); },
   );
 
   request();
