@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowsLeftRight, CheckCircle, ClockClockwise, FolderOpen, GitBranch, HardDrives,
   ListChecks, Warning,
@@ -331,13 +331,15 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
   modalOpen?: boolean;
 }) {
   const [draft, setDraft] = useState('');
+  const editGeneration = useRef(0);
   useEffect(() => {
     takeChatFocus(focusSignal, () => inputRef?.current?.focus(), () => onFocusHandled?.());
   }, [focusSignal, inputRef, onFocusHandled]);
   async function submit() {
     const message = draft.trim();
     if (!message || !selectedRole || busy) return;
-    if (await onSend(message, selectedRole)) setDraft('');
+    const generation = editGeneration.current;
+    if (await onSend(message, selectedRole) && editGeneration.current === generation) setDraft('');
   }
   return (
     <Panel id="chat" title="Chat" meta={replies.length ? `${replies.length} replies` : undefined}>
@@ -368,7 +370,10 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
           id={CHAT_INPUT_ID}
           label="Message"
           value={draft}
-          onChange={setDraft}
+          onChange={(value) => {
+            editGeneration.current += 1;
+            setDraft(value);
+          }}
           placeholder="Ask the persona to do something…"
           inputRef={inputRef}
           onKeyDown={(event) => {

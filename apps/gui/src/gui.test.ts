@@ -527,9 +527,9 @@ test('Chat replies stay with the persona that received them', () => {
   assert.deepEqual(appendChatReply(byRole, 'researcher', second), { dev0: [first], researcher: [second] });
 });
 
-test('the Chat composer clears its draft only after delivery succeeds', () => {
+test('the Chat composer clears its draft only after delivery succeeds without further edits', () => {
   const source = readFileSync(join(here, 'components.tsx'), 'utf8');
-  assert.match(source, /if \(await onSend\(message, selectedRole\)\) setDraft\(''\);/);
+  assert.match(source, /if \(await onSend\(message, selectedRole\) && editGeneration\.current === generation\) setDraft\(''\);/);
 });
 
 type ChatTestApi = {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Bell, ChatCircle, Gear, SquaresFour } from '@phosphor-icons/react';
 import type {
@@ -312,9 +312,12 @@ export function AppView({
   const selectedProject = snapshots.projects.find((p) => p.id === loadedScope.projectId)
     ?? snapshots.projects[0];
   const projectId = selectedProject?.id ?? '';
+  const chatProjectGeneration = useRef(0);
   const pending = approvalsPending(snapshots.approvals);
   const visibleMove = move && move.projectId === projectId ? move : null;
   const modalOpen = setup || newWorktree || newPersona || pendingChat !== null || adopt || blocker !== null;
+
+  useLayoutEffect(() => () => { chatProjectGeneration.current += 1; }, [projectId]);
 
   useEffect(() => {
     setMove(null);
@@ -541,6 +544,7 @@ export function AppView({
                   onFocusHandled={chatFocusHandled}
                   modalOpen={modalOpen}
                   onSend={async (message, role) => {
+                    const generation = chatProjectGeneration.current;
                     setChatBusy(true);
                     try {
                       return await sendChatToPersona({
@@ -557,8 +561,11 @@ export function AppView({
                           pendingChatDecide.current = decide;
                           setPendingChat({ message, role, decide });
                         }),
-                        onReply: (reply) => setRepliesByRole((current) =>
-                          appendChatReply(current, role, reply)),
+                        onReply: (reply) => {
+                          if (chatProjectGeneration.current === generation) {
+                            setRepliesByRole((current) => appendChatReply(current, role, reply));
+                          }
+                        },
                         onError: onActionError,
                         onCreated: onRefresh,
                         onDelivered: onRefresh,

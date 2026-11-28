@@ -6,7 +6,7 @@ import {
   claimPersona, claimShared, createApproval, createTask, endSession, getAutoApprove, isProcessAlive,
   newId, pendingApproval, readApprovals, readPersona, readRoleCard, readSessions, readTasks,
   readTodo, rehomePersona, releaseShared, resolveApproval, resolveIdentity, riskyReasons,
-  rollbackFailedClaim, sessionLogFile, setAutoApprove, updateTask, type Approval, type ApprovalKind,
+  rollbackFailedClaim, sessionLogFile, setAutoApprove, sharedOwners, updateTask, type Approval, type ApprovalKind,
   type ArtinareyErrorCode, type Identity,
   type Registry, type SessionSummary, type XdgPaths,
 } from '@artinarey/core';
@@ -127,6 +127,7 @@ export class SessionSupervisor {
   private readonly heldBySession = new Map<string, string>();
   /** Chat tasks whose vendor execution may still be live; settled after a confirmed stop. */
   private readonly activeChatTasks = new Set<string>();
+  private readonly chatSettlementRetries = new Set<string>();
 
   constructor(options: SupervisorOptions) {
     this.registry = options.registry;
@@ -167,16 +168,36 @@ export class SessionSupervisor {
   /** A Chat lease stays open only while an approval or a live session still owns the task. */
   private settleChatTask(storeDir: string, projectId: string, taskId: string | undefined): void {
     if (!taskId || this.activeChatTasks.has(taskId)) return;
-    const ownedByApproval = readApprovals(storeDir).some((approval) => approval.status === 'pending'
-      && approval.payload?.task_id === taskId);
-    if (ownedByApproval) return;
-    const live = readSessions(this.summaryFile(projectId))
-      .some((session) => session.status === 'running' && session.chatTaskId === taskId);
-    if (live) return;
-    const task = readTasks(storeDir).find((row) => row.id === taskId);
-    if (!task || task.status === 'done') return;
-    updateTask(storeDir, taskId, { status: 'done' });
-    releaseShared(storeDir, taskId);
+    try {
+      const ownedByApproval = readApprovals(storeDir).some((approval) => approval.status === 'pending'
+        && approval.payload?.task_id === taskId);
+      if (ownedByApproval) return;
+      const live = readSessions(this.summaryFile(projectId))
+        .some((session) => session.status === 'running' && session.chatTaskId === taskId);
+      if (live) return;
+      const task = readTasks(storeDir).find((row) => row.id === taskId);
+      if (!task) return;
+      if (task.status !== 'done') {
+        updateTask(storeDir, taskId, { status: 'done' });
+      } else if (![...sharedOwners(storeDir).values()].includes(taskId)) {
+        return;
+      }
+      releaseShared(storeDir, taskId);
+    } catch (err) {
+      if (!this.chatSettlementRetries.has(taskId)) {
+        this.chatSettlementRetries.add(taskId);
+        const handle = this.timers.set(() => {
+          this.chatSettlementRetries.delete(taskId);
+          try {
+            this.settleChatTask(this.storeOf(projectId), projectId, taskId);
+          } catch {
+            // Settlement has queued another attempt; the original caller saw the failure.
+          }
+        }, 5_000);
+        if (this.timers === defaultTimers) (handle as NodeJS.Timeout).unref();
+      }
+      throw err;
+    }
   }
 
   private boundWorktree(personaId: string): { id: string; path: string } | undefined {
@@ -522,7 +543,10 @@ export class SessionSupervisor {
 
     if (!options.approved && this.liveCount(caller.projectId) >= this.spawnCap) {
       const store = this.storeOf(caller.projectId);
-      const existing = pendingApproval(store, { projectId: caller.projectId, kind: 'spawn_cap' });
+      const existing = readApprovals(store).find((approval) => approval.status === 'pending'
+        && approval.projectId === caller.projectId && approval.kind === 'spawn_cap'
+        && approval.payload?.task_id === input.task_id
+        && (approval.payload.user_authorized === true) === Boolean(options.userAuthorized));
       const approval = existing ?? createApproval(store, {
         id: newId(), projectId: caller.projectId, kind: 'spawn_cap',
         worktreeId: worktree.id, personaId: persona.id,
@@ -734,14 +758,17 @@ export class SessionSupervisor {
     }
     endSession(this.summaryFile(session.projectId), id, 'stopped');
     this.registry.sessions.end(id, new Date().toISOString());
-    if (session.chatTaskId) {
-      this.activeChatTasks.delete(session.chatTaskId);
-      this.settleChatTask(this.storeOf(session.projectId), session.projectId, session.chatTaskId);
-    }
-    const held = this.heldBySession.get(id);
-    if (held) {
-      this.dropPersona(held);
-      this.heldBySession.delete(id);
+    try {
+      if (session.chatTaskId) {
+        this.activeChatTasks.delete(session.chatTaskId);
+        this.settleChatTask(this.storeOf(session.projectId), session.projectId, session.chatTaskId);
+      }
+    } finally {
+      const held = this.heldBySession.get(id);
+      if (held) {
+        this.dropPersona(held);
+        this.heldBySession.delete(id);
+      }
     }
     return true;
   }
