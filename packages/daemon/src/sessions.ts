@@ -210,6 +210,23 @@ export class SessionSupervisor {
     }
   }
 
+  /** A resolved user Chat approval can outlive the daemon before it settles. */
+  private settleResolvedApprovalChatTasks(projectId: string): void {
+    const storeDir = this.storeOf(projectId);
+    for (const approval of readApprovals(storeDir)) {
+      if (approval.status === 'pending') continue;
+      const payload = approval.payload;
+      if (payload?.user_authorized !== true) continue;
+      const taskId = payload.task_id;
+      if (typeof taskId !== 'string') continue;
+      try {
+        this.settleChatTask(storeDir, projectId, taskId);
+      } catch {
+        // Settlement has queued another attempt; startup continues with other tasks.
+      }
+    }
+  }
+
   private boundWorktree(personaId: string): { id: string; path: string } | undefined {
     for (const project of this.registry.projects.list()) {
       for (const worktree of this.registry.worktrees.list(project.id)) {
@@ -233,6 +250,7 @@ export class SessionSupervisor {
         this.settleChatTask(project.storeDir, project.id, session.chatTaskId);
       }
       this.retryTerminalChatTasks(project.id);
+      this.settleResolvedApprovalChatTasks(project.id);
     }
   }
 
