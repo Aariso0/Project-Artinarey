@@ -13,7 +13,8 @@ import {
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
 import {
-  ApprovalsView, AuditView, ChatView, PreMergeView, SessionsView, StorageView, TasksView,
+  ApprovalsView, AuditView, ChatView, canCreatePersona, newPersonaRoleOptions,
+  PreMergeView, SessionsView, STANDARD_ROLES, StorageView, TasksView,
 } from './components.tsx';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -132,6 +133,14 @@ test('dialogs are closed by default and do not leak warning text into the window
   assert.doesNotMatch(html, /Adopting an unmanaged worktree/);
   assert.doesNotMatch(html, /Worktree blocked/);
   assert.doesNotMatch(html, /role="dialog"/);
+});
+
+test('the new-persona dialog requires an explicit role instead of preselecting senior-dev', () => {
+  const options = newPersonaRoleOptions();
+  assert.deepEqual(options[0], { value: '', label: 'Choose a role' });
+  assert.deepEqual(options.slice(1).map((option) => option.value), [...STANDARD_ROLES]);
+  assert.equal(canCreatePersona(options[0]!.value), false);
+  assert.equal(canCreatePersona('senior-dev'), true);
 });
 
 test('view components render their own empty and loaded states', () => {

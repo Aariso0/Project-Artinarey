@@ -14,6 +14,18 @@ import { CHAT_INPUT_ID, isChatSendShortcut } from './shortcuts.ts';
 
 export const STANDARD_ROLES = ['senior-dev', 'developer', 'researcher', 'tester'] as const;
 
+/** A persona role is never preselected: choosing senior-dev can be a duplicate. */
+export function newPersonaRoleOptions(): Array<{ value: string; label: string }> {
+  return [
+    { value: '', label: 'Choose a role' },
+    ...STANDARD_ROLES.map((value) => ({ value, label: value })),
+  ];
+}
+
+export function canCreatePersona(role: string): boolean {
+  return Boolean(role);
+}
+
 export function Logo() {
   return <img className="logo" src="/logo-dark.svg" alt="Artinarey" width={32} height={32} />;
 }
@@ -519,10 +531,10 @@ export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
   onOpenChange: (open: boolean) => void;
   onCreate: (role: string, name: string) => void;
 }) {
-  const [role, setRole] = useState<string>(STANDARD_ROLES[0]);
+  const [role, setRole] = useState<string>('');
   const [name, setName] = useState('');
   function close() {
-    setRole(STANDARD_ROLES[0]);
+    setRole('');
     setName('');
     onOpenChange(false);
   }
@@ -534,7 +546,11 @@ export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
       description="Add a persona to this project."
       footer={<>
         <Button onClick={close}>Cancel</Button>
-        <Button variant="primary" onClick={() => { onCreate(role, name.trim()); close(); }}>
+        <Button
+          variant="primary"
+          disabled={!canCreatePersona(role)}
+          onClick={() => { onCreate(role, name.trim()); close(); }}
+        >
           Create persona
         </Button>
       </>}
@@ -543,7 +559,7 @@ export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
         id="new-persona-role"
         label="Role"
         value={role}
-        options={STANDARD_ROLES.map((value) => ({ value, label: value }))}
+        options={newPersonaRoleOptions()}
         onChange={setRole}
       />
       <TextField
