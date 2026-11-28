@@ -200,6 +200,16 @@ export class SessionSupervisor {
     }
   }
 
+  /** Terminal rows are not adopted; retry any Chat lease they still own after a restart. */
+  private retryTerminalChatTasks(projectId: string): void {
+    const storeDir = this.storeOf(projectId);
+    for (const session of readSessions(this.summaryFile(projectId))) {
+      if (session.status !== 'running' && session.chatTaskId) {
+        this.settleChatTask(storeDir, projectId, session.chatTaskId);
+      }
+    }
+  }
+
   private boundWorktree(personaId: string): { id: string; path: string } | undefined {
     for (const project of this.registry.projects.list()) {
       for (const worktree of this.registry.worktrees.list(project.id)) {
@@ -222,6 +232,7 @@ export class SessionSupervisor {
         this.registry.sessions.end(session.id, new Date().toISOString());
         this.settleChatTask(project.storeDir, project.id, session.chatTaskId);
       }
+      this.retryTerminalChatTasks(project.id);
     }
   }
 
@@ -238,6 +249,11 @@ export class SessionSupervisor {
         this.settleChatTask(this.storeOf(projectId), projectId, summary.chatTaskId);
         reconciled = true;
       }
+    }
+    try {
+      this.retryTerminalChatTasks(projectId);
+    } catch {
+      // settleChatTask queued a retry; a terminal row stays eligible on the next recovery.
     }
     return reconciled ? readSessions(file) : summaries;
   }

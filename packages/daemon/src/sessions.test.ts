@@ -1299,6 +1299,31 @@ test('adoption settles the Chat task for a dead session', () => {
   }
 });
 
+test('a failed Chat settlement is retried after restart from its terminal summary', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    writeChatSummary(s, newId(), taskId, 99999999);
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+    assert.throws(() => s.supervisor.adopt(), { code: 'EISDIR' });
+    rmSync(tasksFile, { recursive: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+
+    const restarted = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), timers: fakeTimers(),
+    });
+    restarted.adopt();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('summary reconciliation settles the Chat task for an ended session', () => {
   const s = setup();
   try {
@@ -1311,6 +1336,36 @@ test('summary reconciliation settles the Chat task for an ended session', () => 
     writeChatSummary(s, id, taskId, process.pid);
     const sessions = s.supervisor.sessions(s.project.id);
     assert.equal(sessions.find((row) => row.id === id)?.status, 'failed');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed reconciliation retries the Chat task after restart', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    const id = s.registry.sessions.append({
+      projectId: s.project.id, worktreeId: s.worktreeIds[1]!, personaId: s.devs[0]!,
+      vendor: 'opencode', startedAt: 'now', createdBinding: false,
+    });
+    s.registry.sessions.end(id, new Date().toISOString());
+    writeChatSummary(s, id, taskId, process.pid);
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+    assert.throws(() => s.supervisor.sessions(s.project.id), { code: 'EISDIR' });
+    rmSync(tasksFile, { recursive: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+
+    const restarted = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), timers: fakeTimers(),
+    });
+    assert.equal(restarted.sessions(s.project.id).find((row) => row.id === id)?.status, 'failed');
     assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
     const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
     assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
