@@ -944,6 +944,44 @@ test('rejecting a user-authorized pending_work approval releases the Chat lease'
   }
 });
 
+test('resolving a user-authorized active_worktree conflict releases the Chat lease', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const taskId = newId();
+    createTask(s.project.storeDir, {
+      id: taskId, projectId: s.project.id, title: 'Chat with dev0', scope: ['**/*'],
+      assignee: 'dev0', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+      branch: null, createdAt: new Date().toISOString(),
+    });
+    s.registry.bindings.bind(s.caller.personaId!, s.worktreeIds[1]!);
+    const caller: Identity = {
+      ...s.caller, worktreeId: s.worktreeIds[1]!, markerDir: s.root,
+    };
+
+    const blocked = await s.supervisor.requestSession(caller, {
+      persona_id: s.devs[0]!, task_id: taskId, worktree_id: s.worktreeIds[1]!,
+      user_message: 'hello',
+    }, { userAuthorized: true });
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'NEEDS_CONFIRMATION');
+    const approval = s.supervisor.approvals().find((row) => row.id === blocked.approvalId);
+    assert.equal(approval?.kind, 'active_worktree');
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+
+    const resolved = await s.supervisor.approve(blocked.approvalId!, 'approved', 'user');
+    assert.equal(resolved.approval.status, 'approved');
+    assert.equal(resolved.spawn, undefined, 'approval does not override the worktree conflict');
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('approving a user-authorized pending_work approval releases the Chat lease', async () => {
   const s = setup(2);
   try {
