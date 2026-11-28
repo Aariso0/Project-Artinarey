@@ -1,6 +1,6 @@
 # Session bugs: MCP reconnect, personas, Chat, role cards and shortcuts
 
-Date: 2026-11-28. Branch: `session-bugs`. Status: specified, ready to implement.
+Date: 2026-11-28. Branch: `session-bugs`. Status: implemented and verified on `session-bugs`; this plan is the current record for the shipped changes.
 
 ## Spec
 
