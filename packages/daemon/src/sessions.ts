@@ -3,7 +3,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import {
   approvalFingerprint, appendSession, ArtinareyError, assertScopeAvailable, buildFirstPrompt,
-  claimPersona, claimShared, createApproval, createTask, endSession, getAutoApprove, isProcessAlive,
+  claimPersona, claimShared, createApproval, createTask, DEFAULT_SHARED_FILES, endSession,
+  getAutoApprove, isProcessAlive,
   newId, pendingApproval, readApprovals, readPersona, readRoleCard, readSessions, readTasks,
   readTodo, rehomePersona, releaseShared, resolveApproval, resolveIdentity, riskyReasons,
   rollbackFailedClaim, sessionLogFile, setAutoApprove, sharedOwners, updateTask, type Approval, type ApprovalKind,
@@ -624,7 +625,10 @@ export class SessionSupervisor {
         assignee: persona.role, status: 'in_progress', worktreeId: worktree.id,
         branch: worktree.branch, createdAt: new Date().toISOString(),
       });
-      this.claimShared(storeDir, taskId, scope);
+      // A whole-tree glob matches no exact shared file in claimShared. Claim the
+      // real project-wide shared files explicitly so another Chat worktree is
+      // serialised by the lease journal, not just by same-worktree task overlap.
+      this.claimShared(storeDir, taskId, DEFAULT_SHARED_FILES);
     } catch (err) {
       // A task created before a failed claim must not block every later Chat.
       try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* keep the original error */ }

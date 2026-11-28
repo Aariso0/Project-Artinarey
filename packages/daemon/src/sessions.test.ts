@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -965,6 +965,27 @@ test('a Chat start still serialises a shared file claimed in another worktree', 
   }
 });
 
+test('a live Chat claims shared files so another worktree cannot start a Chat', async () => {
+  const s = setup(3);
+  try {
+    prepareChatPersona(s, 0);
+    prepareChatPersona(s, 1);
+    const first = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : `${first.code}: ${first.message}`);
+    if (!first.ok) return;
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), first.session.chatTaskId);
+
+    const second = await s.supervisor.startForUser(s.project.id, s.devs[1]!, 'hello');
+    assert.equal(second.ok, false);
+    if (second.ok) return;
+    assert.equal(second.code, 'LEASE_OVERLAP');
+    assert.match(second.message, /package\.json/);
+    assert.equal(s.adapter.sessions.length, 1, 'the second Chat never launched');
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('rejecting an over-cap Chat releases the lease it created', async () => {
   const s = setup(2);
   try {
@@ -1253,7 +1274,8 @@ test('an unconfirmed first-prompt cleanup keeps the Chat lease until a confirmed
     assert.ok(task);
     assert.equal(task!.status, 'in_progress');
     const leaseJournal = join(s.project.storeDir, 'events', 'leases.jsonl');
-    assert.equal(existsSync(leaseJournal), false, 'no release while the vendor may still run');
+    assert.equal(readFileSync(leaseJournal, 'utf8').includes('"type":"shared_release"'), false,
+      'no release while the vendor may still run');
 
     s.adapter.failInterrupt = false;
     const running = s.supervisor.sessions(s.project.id).find((row) => row.status === 'running');
