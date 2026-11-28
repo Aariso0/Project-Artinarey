@@ -14,10 +14,11 @@ test('the shim registers the M2 tools plus the M4 lease tools and M5 request_ses
 
   const server = createShimServer(noop);
   assert.ok(server instanceof McpServer);
-  const registered = Object.keys((server as unknown as {
-    _registeredTools: Record<string, unknown>;
-  })._registeredTools).sort();
-  assert.deepEqual(registered, [...TOOL_NAMES].sort(), 'every declared tool is callable');
+  // McpServer 2.4.0 has no public listTools(); its input-schema accessor is
+  // defined only for tools that are actually registered with the server.
+  const missing = TOOL_NAMES.filter((name) => server.toolInputSchemaJson(name) === undefined);
+  assert.deepEqual(missing, [], 'every declared tool is registered');
+  assert.equal(server.toolInputSchemaJson('whoami'), undefined, 'no leftover probe tool');
 });
 
 test('the shim exposes no leftover M0 probe tool', () => {
