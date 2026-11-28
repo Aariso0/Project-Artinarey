@@ -8,6 +8,7 @@ export * from './registry.ts';
 export * from './index-builder.ts';
 export * from './identity.ts';
 export * from './persona-store.ts';
+export * from './persona-todo.ts';
 export * from './reply.ts';
 export * from './worktree.ts';
 export * from './lease.ts';

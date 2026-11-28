@@ -7,7 +7,7 @@ import { atomicWrite } from './store.ts';
 export const OPENCODE_TOOLS = [
   'check_in', 'claim_persona', 'inbox', 'read_mail',
   'send_mail', 'mark_done', 'report', 'worktrees',
-  'task_update', 'request_scope', 'assign_task', 'request_session',
+  'task_update', 'request_scope', 'assign_task', 'request_session', 'update_todo',
 ] as const;
 
 export type OpenCodePermission = { action: string; resource: string; effect: string };

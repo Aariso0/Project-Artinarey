@@ -227,6 +227,7 @@ test('an existing role-card override wins, including an empty one', () => {
     const prompt = buildFirstPrompt({
       role: 'developer',
       roleCard: readRoleCard(overrides, 'developer'),
+      todo: '',
       handoff: '',
       task: { id: 'T-1', title: 'M5', scope: ['src/**'], body: 'Build the adapter.' },
     });
@@ -235,6 +236,31 @@ test('an existing role-card override wins, including an empty one', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('the first prompt puts the live todo right after the role card and keeps the rules', () => {
+  const prompt = buildFirstPrompt({
+    role: 'developer',
+    roleCard: 'You are the project developer.',
+    todo: 'Doing: the lease gate.\nDone: reconnect tests.\nNext: Chat session.',
+    handoff: 'Finish the gate.',
+    message: 'Please continue with the gate.',
+    task: { id: 'T-9', title: 'Gate', scope: ['src/**'], body: '' },
+  });
+  assert.ok(prompt.startsWith('You are the project developer.\n\n## Persona todo\n'));
+  assert.match(prompt, /Done: reconnect tests\./);
+  assert.ok(prompt.indexOf('## Persona todo') < prompt.indexOf('## User message'));
+  assert.ok(prompt.indexOf('## User message') < prompt.indexOf('## Handoff from the previous persona'));
+  assert.match(prompt, /## Task T-9: Gate/);
+  assert.match(prompt, /## Scope \(your lease\)\n- src\/\*\*/);
+  assert.match(prompt, /[Cc]all `check_in` first/);
+  assert.match(prompt, /Check `inbox` at task start and end\./);
+
+  const fresh = buildFirstPrompt({
+    role: 'developer', roleCard: 'You are the project developer.', todo: '',
+    handoff: '', task: { id: 'T-1', title: 'Start', scope: ['**/*'], body: '' },
+  });
+  assert.match(fresh, /## Persona todo\nNo note yet\./);
 });
 
 test('an unknown role keeps the original first-prompt fallback', () => {
@@ -246,6 +272,7 @@ test('an unknown role keeps the original first-prompt fallback', () => {
     const prompt = buildFirstPrompt({
       role: 'admiral',
       roleCard: readRoleCard(overrides, 'admiral'),
+      todo: '',
       handoff: 'Finish the tests.',
       task: { id: 'T-1', title: 'M5', scope: ['src/**', 'docs'], body: 'Build the adapter.' },
     });
