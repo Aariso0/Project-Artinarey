@@ -825,6 +825,7 @@ function chatTaskWithPendingWork(s: ReturnType<typeof setup>): { caller: Identit
     assignee: 'senior-dev', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
     branch: null, createdAt: new Date().toISOString(),
   });
+  claimShared(s.project.storeDir, taskId, ['package.json']);
   return {
     taskId,
     caller: {
@@ -1001,11 +1002,13 @@ test('rejecting a user-authorized pending_work approval releases the Chat lease'
     assert.equal(blocked.code, 'NEEDS_CONFIRMATION');
     assert.ok(blocked.approvalId);
     assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
 
     const resolved = await s.supervisor.approve(blocked.approvalId!, 'rejected', 'user');
     assert.equal(resolved.approval.status, 'rejected');
     assert.equal(resolved.spawn, undefined);
     assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
     const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
     assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
     assert.equal(s.adapter.sessions.length, 0);
@@ -1024,6 +1027,7 @@ test('resolving a user-authorized active_worktree conflict releases the Chat lea
       assignee: 'dev0', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
       branch: null, createdAt: new Date().toISOString(),
     });
+    claimShared(s.project.storeDir, taskId, ['package.json']);
     s.registry.bindings.bind(s.caller.personaId!, s.worktreeIds[1]!);
     const caller: Identity = {
       ...s.caller, worktreeId: s.worktreeIds[1]!, markerDir: s.root,
@@ -1039,11 +1043,13 @@ test('resolving a user-authorized active_worktree conflict releases the Chat lea
     const approval = s.supervisor.approvals().find((row) => row.id === blocked.approvalId);
     assert.equal(approval?.kind, 'active_worktree');
     assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
 
     const resolved = await s.supervisor.approve(blocked.approvalId!, 'approved', 'user');
     assert.equal(resolved.approval.status, 'approved');
     assert.equal(resolved.spawn, undefined, 'approval does not override the worktree conflict');
     assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
     const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
     assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
     assert.equal(s.adapter.sessions.length, 0);
@@ -1065,11 +1071,13 @@ test('approving a user-authorized pending_work approval releases the Chat lease'
     assert.equal(blocked.code, 'NEEDS_CONFIRMATION');
     assert.ok(blocked.approvalId);
     assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
 
     const resolved = await s.supervisor.approve(blocked.approvalId!, 'approved', 'user');
     assert.equal(resolved.approval.status, 'approved');
     assert.equal(resolved.spawn, undefined);
     assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
     const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
     assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
     assert.equal(s.adapter.sessions.length, 0);
