@@ -14,6 +14,10 @@ test('the shim registers the M2 tools plus the M4 lease tools and M5 request_ses
 
   const server = createShimServer(noop);
   assert.ok(server instanceof McpServer);
+  const registered = Object.keys((server as unknown as {
+    _registeredTools: Record<string, unknown>;
+  })._registeredTools).sort();
+  assert.deepEqual(registered, [...TOOL_NAMES].sort(), 'every declared tool is callable');
 });
 
 test('the shim exposes no leftover M0 probe tool', () => {

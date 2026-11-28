@@ -137,5 +137,10 @@ export function createShimServer(invoke: ToolInvoker): McpServer {
     }),
   }, async (params) => toMcp(await invoke('request_session', params)));
 
+  server.registerTool('update_todo', {
+    description: 'Write your persona todo note with what is doing, done and next.',
+    inputSchema: z.object({ body: z.string().min(1) }),
+  }, async (params) => toMcp(await invoke('update_todo', params)));
+
   return server;
 }
