@@ -245,6 +245,7 @@ test('createApi invokes only the daemon_call command for every feature', async (
   await api.createWorktree('project-1', 'artinarey/dev2');
   await api.adoptWorktree('project-1', '/tmp/wt');
   await api.setHomeWorktree('project-1', 'agent-1', 'worktree-1');
+  await api.createPersona('project-1', 'developer', 'Dev Two');
   await api.chat('project-1', 'hello');
   await api.storage();
   await api.setStorage('/tmp/new');
@@ -254,8 +255,14 @@ test('createApi invokes only the daemon_call command for every feature', async (
   await api.moveUndo('project-1');
   await api.moveDeleteOld('project-1');
 
-  assert.equal(calls.length, 26);
+  assert.equal(calls.length, 27);
   assert.deepEqual([...new Set(calls.map((call) => call.command))], ['daemon_call']);
+  assert.deepEqual(calls[18], {
+    command: 'daemon_call', args: {
+      method: 'gui.createPersona',
+      params: { projectId: 'project-1', role: 'developer', name: 'Dev Two' },
+    },
+  });
   assert.deepEqual(calls[13], {
     command: 'daemon_call', args: { method: 'gui.openProject', params: { path: '/tmp/existing' } },
   });
@@ -273,7 +280,7 @@ test('createApi invokes only the daemon_call command for every feature', async (
   assert.deepEqual(calls[10], {
     command: 'daemon_call', args: { method: 'gui.approve', params: { id: 'approval-1', decision: 'approved', by: 'user' } },
   });
-  assert.deepEqual(calls[19], {
+  assert.deepEqual(calls[20], {
     command: 'daemon_call', args: { method: 'gui.storage', params: {} },
   });
 });
@@ -281,7 +288,10 @@ test('createApi invokes only the daemon_call command for every feature', async (
 test('createApi rejects with the daemon error object, not a blank result', async () => {
   const error: DaemonError = { code: 'BAD_ORIGIN', message: 'rejected' };
   const api = createApi(async () => ({ ok: false, error }));
-  for (const call of [() => api.projects(), () => api.approvals(), () => api.storage()]) {
+  for (const call of [
+    () => api.projects(), () => api.approvals(), () => api.storage(),
+    () => api.createPersona('project-1', 'developer'),
+  ]) {
     await assert.rejects(call(), (rejected: unknown) => {
       assert.deepEqual(rejected, error);
       return true;
@@ -449,8 +459,8 @@ test('frontend sources keep the webview free of credentials, ports and HTTP', ()
   const apiSource = readFileSync(join(here, 'api.ts'), 'utf8');
   const methods = [...new Set([...apiSource.matchAll(/get(?:<[^>]*>)?\('([^']+)'/g)].map((match) => match[1]))].sort();
   assert.deepEqual(methods, [
-    'approvals', 'approve', 'audit', 'autoApprove', 'chat', 'cloneProject', 'createWorktree',
-    'adoptWorktree', 'leases', 'mail', 'moveDeleteOld', 'movePreflight', 'moveStart', 'moveStatus',
+    'approvals', 'approve', 'audit', 'autoApprove', 'chat', 'cloneProject', 'createPersona',
+    'createWorktree', 'adoptWorktree', 'leases', 'mail', 'moveDeleteOld', 'movePreflight', 'moveStart', 'moveStatus',
     'moveUndo', 'openProject', 'personas', 'preMerge', 'projects', 'reconnectOpencode', 'sessions',
     'setHomeWorktree', 'setStorage', 'stopSession', 'storage', 'tasks', 'worktrees',
   ].sort());

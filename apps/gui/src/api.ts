@@ -90,6 +90,7 @@ export type GuiApi = {
   createWorktree(projectId: string, branch: string, path?: string): Promise<{ id: string; path: string }>;
   adoptWorktree(projectId: string, path: string): Promise<{ id: string; path: string }>;
   setHomeWorktree(projectId: string, personaId: string, worktreeId: string): Promise<{ ok: true }>;
+  createPersona(projectId: string, role: string, name?: string): Promise<{ id: string }>;
   chat(projectId: string, message: string, recipient?: string, sessionId?: string): Promise<GuiChatReply>;
   reconnectOpencode(): Promise<GuiReconnectResult>;
   storage(): Promise<GuiStorage>;
@@ -187,6 +188,8 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     adoptWorktree: (projectId, path) => get('adoptWorktree', { projectId, path }),
     setHomeWorktree: (projectId, personaId, worktreeId) =>
       get('setHomeWorktree', { projectId, personaId, worktreeId }),
+    createPersona: (projectId, role, name) =>
+      get('createPersona', { projectId, role, ...(name ? { name } : {}) }),
     chat: (projectId, message, recipient, sessionId) =>
       get('chat', {
         projectId, message,

@@ -38,11 +38,11 @@ static DAEMON_SPAWN: Mutex<()> = Mutex::new(());
 static DAEMON_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 /// Every method the webview can reach. The daemon re-checks the `gui.` prefix
 /// and its own method table; native code is the only place that adds a method.
-const ALLOWED_GUI_METHODS: [&str; 27] = [
+const ALLOWED_GUI_METHODS: [&str; 28] = [
     "gui.projects", "gui.personas", "gui.worktrees", "gui.mail",
     "gui.tasks", "gui.leases", "gui.sessions", "gui.preMerge", "gui.audit",
     "gui.approvals", "gui.approve", "gui.autoApprove", "gui.stopSession",
-    "gui.createWorktree", "gui.adoptWorktree", "gui.setHomeWorktree", "gui.chat",
+    "gui.createPersona", "gui.createWorktree", "gui.adoptWorktree", "gui.setHomeWorktree", "gui.chat",
     "gui.reconnectOpencode", "gui.storage", "gui.setStorage", "gui.movePreflight",
     "gui.moveStart", "gui.moveStatus", "gui.moveUndo", "gui.moveDeleteOld",
     "gui.openProject", "gui.cloneProject",
@@ -524,6 +524,12 @@ mod sidecar_tests {
     fn reconnect_opencode_is_allowed_but_unlisted_methods_are_not() {
         assert!(validate_gui_method("gui.reconnectOpencode").is_ok());
         assert!(validate_gui_method("gui.arbitraryWrite").is_err());
+    }
+
+    #[test]
+    fn persona_creation_is_allowed_on_the_gui_surface() {
+        assert!(validate_gui_method("gui.createPersona").is_ok());
+        assert!(validate_gui_method("gui.persona.arbitraryWrite").is_err());
     }
 
     #[test]
