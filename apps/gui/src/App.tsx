@@ -98,7 +98,7 @@ export function reconnectNotice(result: GuiReconnectResult): string {
 /** Callable reconnect action; a skipped connection is a notice, an RPC error is typed. */
 export async function reconnectMcp(
   api: GuiApi,
-  onNotice: (message: string) => void,
+  onNotice: (message: string | null) => void,
   onError: (error: DaemonError | null) => void,
 ): Promise<void> {
   try {
@@ -106,6 +106,7 @@ export async function reconnectMcp(
     onError(null);
     onNotice(reconnectNotice(result));
   } catch (err) {
+    onNotice(null);
     onError(typedError(err));
   }
 }

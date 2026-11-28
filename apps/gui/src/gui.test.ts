@@ -399,7 +399,7 @@ test('reconnectOpencode is one native call with a typed status result', async ()
 });
 
 test('the reconnect action shows connected, skipped and typed error results', async () => {
-  const connected: string[] = [];
+  const connected: Array<string | null> = [];
   await reconnectMcp(
     createApi(async () => ({ status: 'connected', file: '/tmp/opencode.json' })),
     (message) => connected.push(message),
@@ -407,7 +407,7 @@ test('the reconnect action shows connected, skipped and typed error results', as
   );
   assert.deepEqual(connected, ['MCP reconnected. OpenCode config: /tmp/opencode.json']);
 
-  const skipped: string[] = [];
+  const skipped: Array<string | null> = [];
   const cleared: Array<DaemonError | null> = [];
   await reconnectMcp(
     createApi(async () => ({
@@ -430,6 +430,24 @@ test('the reconnect action shows connected, skipped and typed error results', as
   );
   assert.deepEqual(errors, [{ code: 'INVALID_REQUEST', message: 'rejected' }]);
   assert.match(reconnectNotice({ status: 'skipped', reason: 'shim_missing' }), /shim_missing/);
+});
+
+test('a failed reconnect clears the notice left by an earlier success', async () => {
+  const notices: Array<string | null> = [];
+  const errors: Array<DaemonError | null> = [];
+  let call = 0;
+  const api = createApi(async () => {
+    call += 1;
+    if (call === 1) return { status: 'connected', file: '/tmp/opencode.json' };
+    throw { code: 'INVALID_REQUEST', message: 'rejected' };
+  });
+
+  await reconnectMcp(api, (message) => notices.push(message), (error) => errors.push(error));
+  await reconnectMcp(api, (message) => notices.push(message), (error) => errors.push(error));
+
+  assert.equal(notices[0], 'MCP reconnected. OpenCode config: /tmp/opencode.json');
+  assert.equal(notices[1], null, 'the stale success notice is cleared on failure');
+  assert.deepEqual(errors, [null, { code: 'INVALID_REQUEST', message: 'rejected' }]);
 });
 
 test('a failed scope change keeps the loaded project on the selectors', () => {
