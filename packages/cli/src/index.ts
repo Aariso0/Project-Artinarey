@@ -9,7 +9,8 @@ import {
   listGitWorktrees, loadConfig, openRegistry, planWorktree, readPersona, readTasks,
   reconcileWorktrees, rehomePersona, releasePersona, removeWorktree, resolveIdentity, resolveRepo,
   resolveXdgPaths, roster, rollbackFailedClaim, saveConfig, uncoveredFiles,
-  cloneProjectInto, connectOpencodeAt, registerProjectAt,
+  ArtinareyError, cloneProjectInto, connectOpencodeAt, InvalidOpencodeConfigError,
+  opencodeGlobalConfigPath, registerProjectAt,
 } from '@artinarey/core';
 import { callDaemon, daemonStatus, startDaemon, stopDaemon } from '@artinarey/daemon';
 
@@ -101,8 +102,15 @@ async function confirmInTerminal(question: string): Promise<boolean> {
   }
 }
 
-function connectOpencode(cwd: string): void {
-  connectOpencodeAt(join(cwd, 'opencode.json'), shimCommand());
+function connectOpencode(
+  cwd: string, env: NodeJS.ProcessEnv, global: boolean,
+): string {
+  const file = global ? opencodeGlobalConfigPath(env) : join(cwd, 'opencode.json');
+  if (!file) {
+    throw new ArtinareyError('INVALID_INPUT', 'cannot resolve the global OpenCode config path');
+  }
+  connectOpencodeAt(file, shimCommand());
+  return file;
 }
 
 export async function main(
@@ -386,12 +394,18 @@ export async function main(
       console.error('usage: artinarey connect opencode');
       return 2;
     }
+    const global = args.slice(1).includes('--global');
     try {
-      connectOpencode(cwd);
-      console.log('connected OpenCode to Artinarey');
+      const file = connectOpencode(cwd, env, global);
+      if (global) console.log(`connected OpenCode at ${file}`);
+      else console.log('connected OpenCode to Artinarey');
       return 0;
     } catch (err) {
-      console.error(`connect failed: ${(err as Error).message}`);
+      if (err instanceof ArtinareyError || err instanceof InvalidOpencodeConfigError) {
+        console.error(`${err.code}: ${err.message}`);
+      } else {
+        console.error(`connect failed: ${(err as Error).message}`);
+      }
       return 1;
     }
   }
