@@ -114,6 +114,26 @@ test('the window handler acts once per shortcut and prevents each handled defaul
   assert.equal(allowed.prevented(), 1);
 });
 
+test('the window handler ignores repeated keydowns', () => {
+  const calls: string[] = [];
+  const handler = createShortcutHandler({
+    nextTab: () => calls.push('next'),
+    previousTab: () => calls.push('previous'),
+    selectTab: (index) => calls.push(`tab:${index}`),
+    focusChat: () => calls.push('focus'),
+    reconnect: () => calls.push('reconnect'),
+  }, () => false);
+
+  const repeat = shortcutEvent('K', { ctrlKey: true, repeat: true });
+  handler(repeat.event);
+  assert.deepEqual(calls, []);
+  assert.equal(repeat.prevented(), 0, 'an ignored repeat keeps its default');
+
+  const first = shortcutEvent('K', { ctrlKey: true });
+  handler(first.event);
+  assert.deepEqual(calls, ['focus']);
+});
+
 test('a Chat focus request is one-shot so sidebar re-entry does not refocus', () => {
   let signal = 0;
   const focused: string[] = [];

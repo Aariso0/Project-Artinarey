@@ -20,6 +20,7 @@ export type KeyLike = {
   shiftKey?: boolean;
   altKey?: boolean;
   metaKey?: boolean;
+  repeat?: boolean;
 };
 
 function plainCtrl(event: KeyLike): boolean {
@@ -78,6 +79,7 @@ export function createShortcutHandler(
   isModalOpen: () => boolean,
 ): (event: KeyLike & { preventDefault: () => void }) => void {
   return (event) => {
+    if (event.repeat) return;
     const shortcut = matchShortcut(event, isModalOpen());
     if (!shortcut) return;
     event.preventDefault();
