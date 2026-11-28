@@ -7,7 +7,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   App, AppView, createScopeGuard, initialScopeState, loadSnapshots, mailRecipientOptions,
-  refreshLoadedScope, scopeReducer, scopedMailQuery, typedError, type ScopeState, type Snapshots,
+  reconnectMcp, reconnectNotice, refreshLoadedScope, scopeReducer, scopedMailQuery, typedError,
+  type ScopeState, type Snapshots,
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
 import {
@@ -92,6 +93,7 @@ function renderAppView(state?: ScopeState): string {
     snapshots,
     loadedScope: state?.loaded ?? initialScopeState('project-1').loaded,
     error: null,
+    notice: null,
     loading: false,
     scopeLoading: false,
     section: 'workspace',
@@ -100,6 +102,8 @@ function renderAppView(state?: ScopeState): string {
     onChooseRecipient: () => {},
     onRefresh: () => {},
     onActionError: () => {},
+    onNotice: () => {},
+    onReconnect: () => {},
   }));
 }
 
@@ -110,7 +114,8 @@ test('the full window renders real state, controls and the four workspace tabs',
     assert.ok(html.includes(value), `${value} is visible`);
   }
   for (const label of ['Overview', 'Chat', 'Approvals', 'Storage',
-    'Tasks &amp; leases', 'Sessions', 'Pre-merge', 'Audit', 'Add project', 'New worktree', 'Adopt']) {
+    'Tasks &amp; leases', 'Sessions', 'Pre-merge', 'Audit', 'Add project', 'New worktree',
+    'Adopt', 'Reconnect MCP']) {
     assert.ok(html.includes(label), `${label} is present`);
   }
   assert.equal(html.match(/role="tab"/g)?.length, 4);
@@ -362,6 +367,54 @@ test('createApi normalizes thrown errors into typed errors', async () => {
     });
 });
 
+test('reconnectOpencode is one native call with a typed status result', async () => {
+  const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
+  const api = createApi(async (command, args) => {
+    calls.push({ command, args });
+    return { status: 'connected', file: '/tmp/opencode.json' };
+  });
+  assert.deepEqual(await api.reconnectOpencode(),
+    { status: 'connected', file: '/tmp/opencode.json' });
+  assert.deepEqual(calls, [{
+    command: 'daemon_call',
+    args: { method: 'gui.reconnectOpencode', params: {} },
+  }]);
+});
+
+test('the reconnect action shows connected, skipped and typed error results', async () => {
+  const connected: string[] = [];
+  await reconnectMcp(
+    createApi(async () => ({ status: 'connected', file: '/tmp/opencode.json' })),
+    (message) => connected.push(message),
+    () => {},
+  );
+  assert.deepEqual(connected, ['MCP reconnected. OpenCode config: /tmp/opencode.json']);
+
+  const skipped: string[] = [];
+  const cleared: DaemonError[] = [];
+  await reconnectMcp(
+    createApi(async () => ({
+      status: 'skipped', reason: 'invalid_config', file: '/tmp/opencode.json',
+    })),
+    (message) => skipped.push(message),
+    (error) => cleared.push(error),
+  );
+  assert.deepEqual(skipped, [
+    reconnectNotice({ status: 'skipped', reason: 'invalid_config', file: '/tmp/opencode.json' }),
+  ]);
+  assert.match(skipped[0]!, /invalid OpenCode config at \/tmp\/opencode\.json/);
+  assert.deepEqual(cleared, [{ code: '', message: '' }]);
+
+  const errors: DaemonError[] = [];
+  await reconnectMcp(
+    createApi(async () => ({ ok: false, error: { code: 'INVALID_REQUEST', message: 'rejected' } })),
+    () => {},
+    (error) => errors.push(error),
+  );
+  assert.deepEqual(errors, [{ code: 'INVALID_REQUEST', message: 'rejected' }]);
+  assert.match(reconnectNotice({ status: 'skipped', reason: 'shim_missing' }), /shim_missing/);
+});
+
 test('a failed scope change keeps the loaded project on the selectors', () => {
   const loaded = initialScopeState('project-1');
   const requested = scopeReducer(loaded, { type: 'chooseProject', projectId: 'project-2' });
@@ -398,8 +451,8 @@ test('frontend sources keep the webview free of credentials, ports and HTTP', ()
   assert.deepEqual(methods, [
     'approvals', 'approve', 'audit', 'autoApprove', 'chat', 'cloneProject', 'createWorktree',
     'adoptWorktree', 'leases', 'mail', 'moveDeleteOld', 'movePreflight', 'moveStart', 'moveStatus',
-    'moveUndo', 'openProject', 'personas', 'preMerge', 'projects', 'sessions', 'setHomeWorktree',
-    'setStorage', 'stopSession', 'storage', 'tasks', 'worktrees',
+    'moveUndo', 'openProject', 'personas', 'preMerge', 'projects', 'reconnectOpencode', 'sessions',
+    'setHomeWorktree', 'setStorage', 'stopSession', 'storage', 'tasks', 'worktrees',
   ].sort());
   assert.doesNotMatch(apiSource, /\b(token|port|fetch|localStorage|http|rpc|apiKey|api_key)\b/i);
 

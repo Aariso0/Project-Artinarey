@@ -1,8 +1,8 @@
 import type {
-  GuiMail, GuiPersona, GuiProject, GuiWorktree,
+  GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
 } from '../../../packages/daemon/src/gui.ts';
 export type {
-  GuiMail, GuiPersona, GuiProject, GuiWorktree,
+  GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
 } from '../../../packages/daemon/src/gui.ts';
 
 export type GuiProjectSetup = {
@@ -91,6 +91,7 @@ export type GuiApi = {
   adoptWorktree(projectId: string, path: string): Promise<{ id: string; path: string }>;
   setHomeWorktree(projectId: string, personaId: string, worktreeId: string): Promise<{ ok: true }>;
   chat(projectId: string, message: string, recipient?: string, sessionId?: string): Promise<GuiChatReply>;
+  reconnectOpencode(): Promise<GuiReconnectResult>;
   storage(): Promise<GuiStorage>;
   setStorage(dataRoot: string): Promise<{ dataRoot: string }>;
   movePreflight(projectId: string, target: string): Promise<GuiMoveStatus>;
@@ -191,6 +192,7 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
         projectId, message,
         ...(recipient ? { recipient } : {}), ...(sessionId ? { sessionId } : {}),
       }),
+    reconnectOpencode: () => get<GuiReconnectResult>('reconnectOpencode'),
     storage: () => get<GuiStorage>('storage'),
     setStorage: (dataRoot) => get('setStorage', { dataRoot }),
     movePreflight: (projectId, target) => get('movePreflight', { projectId, target }),

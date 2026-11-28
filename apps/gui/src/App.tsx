@@ -3,7 +3,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Bell, ChatCircle, Gear, SquaresFour } from '@phosphor-icons/react';
 import type {
   GuiApproval, GuiAudit, GuiChatReply, GuiLease, GuiMail, GuiMoveStatus, GuiPersona,
-  GuiPreMerge, GuiProject, GuiProjectSetup, GuiSession, GuiStorage, GuiTask, GuiWorktree,
+  GuiPreMerge, GuiProject, GuiProjectSetup, GuiReconnectResult, GuiSession, GuiStorage,
+  GuiTask, GuiWorktree,
 } from './api.ts';
 import { type DaemonError, type GuiApi, type MailQuery } from './api.ts';
 import {
@@ -76,6 +77,34 @@ export function typedError(value: unknown): DaemonError {
     code: 'INTERNAL_ERROR',
     message: value instanceof Error ? value.message : String(value),
   };
+}
+
+/** What the window tells the user after a manual MCP reconnect. */
+export function reconnectNotice(result: GuiReconnectResult): string {
+  if (result.status === 'connected') {
+    return result.file
+      ? `MCP reconnected. OpenCode config: ${result.file}`
+      : 'MCP reconnected.';
+  }
+  if (result.reason === 'invalid_config') {
+    return `MCP not reconnected: invalid OpenCode config at ${result.file ?? 'the target file'}. Repair it and try again.`;
+  }
+  return `MCP reconnect skipped (${result.reason ?? 'unavailable'}).`;
+}
+
+/** Callable reconnect action; a skipped connection is a notice, an RPC error is typed. */
+export async function reconnectMcp(
+  api: GuiApi,
+  onNotice: (message: string) => void,
+  onError: (error: DaemonError) => void,
+): Promise<void> {
+  try {
+    const result = await api.reconnectOpencode();
+    onError({ code: '', message: '' });
+    onNotice(reconnectNotice(result));
+  } catch (err) {
+    onError(typedError(err));
+  }
 }
 
 export function scopedMailQuery(projectId: string, recipient: string): MailQuery {
@@ -169,13 +198,14 @@ function parseBlocker(error: DaemonError): Blocker | null {
 }
 
 export function AppView({
-  api, snapshots, loadedScope, error, loading, scopeLoading, section, onSection,
-  onChooseProject, onChooseRecipient, onRefresh, onActionError,
+  api, snapshots, loadedScope, error, notice, loading, scopeLoading, section, onSection,
+  onChooseProject, onChooseRecipient, onRefresh, onActionError, onNotice, onReconnect,
 }: {
   api: GuiApi;
   snapshots: Snapshots;
   loadedScope: Scope;
   error: DaemonError | null;
+  notice: string | null;
   loading: boolean;
   scopeLoading: boolean;
   section: Section;
@@ -184,6 +214,8 @@ export function AppView({
   onChooseRecipient: (recipient: string) => void;
   onRefresh: () => void;
   onActionError: (error: DaemonError) => void;
+  onNotice: (message: string | null) => void;
+  onReconnect: () => void;
 }) {
   const transition = useMotionTransition('spring');
   const [tab, setTab] = useState<TabValue>('tasks');
@@ -196,7 +228,6 @@ export function AppView({
   const [adopt, setAdopt] = useState(false);
   const [blocker, setBlocker] = useState<Blocker | null>(null);
   const [move, setMove] = useState<GuiMoveStatus | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const selectedProject = snapshots.projects.find((p) => p.id === loadedScope.projectId)
     ?? snapshots.projects[0];
@@ -226,7 +257,7 @@ export function AppView({
     setBusy(true);
     try {
       await action();
-      if (success) setNotice(success);
+      if (success) onNotice(success);
       onRefresh();
     } catch (err) {
       const typed = typedError(err);
@@ -242,7 +273,7 @@ export function AppView({
     setBusy(true);
     try {
       const result = await action();
-      setNotice(`Project ${result.name} added.`);
+      onNotice(`Project ${result.name} added.`);
       onChooseProject(result.projectId);
       onRefresh();
     } catch (err) {
@@ -364,6 +395,7 @@ export function AppView({
             <Button onClick={() => setSetup(true)}>Add project</Button>
             <Button onClick={() => setNewWorktree(true)} disabled={!projectId}>New worktree</Button>
             <Button onClick={() => setAdopt(true)} disabled={!projectId}>Adopt</Button>
+            <Button onClick={onReconnect}>Reconnect MCP</Button>
           </div>
         </header>
 
@@ -484,6 +516,7 @@ function approvalsPending(rows: GuiApproval[]): number {
 export function App({ api, initial, initialError }: AppProps) {
   const [snapshots, setSnapshots] = useState<Snapshots>({ ...EMPTY, ...initial });
   const [error, setError] = useState<DaemonError | null>(initialError ?? null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initial && !initialError);
   const [scopeLoading, setScopeLoading] = useState(false);
   const [section, setSection] = useState<Section>('workspace');
@@ -566,12 +599,17 @@ export function App({ api, initial, initialError }: AppProps) {
     setError(next.code && next.message ? next : null);
   }, []);
 
+  const reconnect = useCallback(() => {
+    void reconnectMcp(api, setNotice, clearError);
+  }, [api, clearError]);
+
   return (
     <AppView
       api={api}
       snapshots={snapshots}
       loadedScope={scopeState.loaded}
       error={error}
+      notice={notice}
       loading={loading}
       scopeLoading={scopeLoading}
       section={section}
@@ -580,6 +618,8 @@ export function App({ api, initial, initialError }: AppProps) {
       onChooseRecipient={(recipient) => dispatchScope({ type: 'chooseRecipient', recipient })}
       onRefresh={refresh}
       onActionError={clearError}
+      onNotice={setNotice}
+      onReconnect={reconnect}
     />
   );
 }
