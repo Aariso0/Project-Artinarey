@@ -57,6 +57,10 @@ test('config freshness checks the target, not just the recorded version', () => 
   replacedServer.mcp!.servers!.artinarey = { type: 'local', command: ['/other'], disabled: false };
   assert.equal(opencodeConfigIsCurrent(replacedServer, command), false);
 
+  const disabledServer = structuredClone(merged);
+  disabledServer.mcp!.servers!.artinarey = { type: 'local', command, disabled: true };
+  assert.equal(opencodeConfigIsCurrent(disabledServer, command), false);
+
   const lostRule = structuredClone(merged);
   lostRule.permissions = lostRule.permissions?.filter(
     (rule) => rule.action !== 'artinarey_check_in',
