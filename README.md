@@ -117,9 +117,9 @@ Artinarey is the office that fixes that. Each agent gets a private desk, an inte
 2. **Start a persona.** Pick a worktree. If that persona last worked somewhere else, you get a warning first.
 3. **The agent connects over MCP.** The folder it runs in tells Artinarey who it is. When the released app starts its daemon sidecar, Artinarey tries to add its MCP server and allow rules to your global OpenCode config without disturbing existing settings. The preferred file is `~/.config/opencode/opencode.json` (or `$XDG_CONFIG_HOME/opencode/opencode.json` when `XDG_CONFIG_HOME` is an absolute path). If the preferred file is missing and `~/.opencode.json` exists, Artinarey uses that legacy file. Set `ARTINAREY_AUTO_CONNECT_OPENCODE=0` to skip this step.
 
-   If the selected file contains invalid JSON, Artinarey leaves it untouched and the daemon starts without a visible warning. Repair the JSON in the selected file, including `~/.opencode.json` if Artinarey selected it. Quit the GUI, stop the daemon with `artinarey daemon stop`, then relaunch the GUI so the sidecar starts and retries the connection.
+   If the selected file contains invalid JSON, Artinarey leaves it untouched, reports the file in the daemon log, and still starts the daemon. Repair the JSON in the selected file, including `~/.opencode.json` if Artinarey selected it, then use **Reconnect MCP** in the window. You can also quit the GUI, stop the daemon with `artinarey daemon stop`, and relaunch the GUI so the sidecar starts and retries the connection.
 
-   To configure just one project, run `artinarey connect opencode` from the project directory to write the entry into that project's `opencode.json`. Release users need to install or otherwise have access to the Artinarey CLI to run these commands. If you’re using a source checkout, run `node /path/to/Project-Artinarey/packages/cli/bin/artinarey connect opencode` from the project directory. To stop the daemon with the checkout’s CLI, use `node /path/to/Project-Artinarey/packages/cli/bin/artinarey daemon stop`.
+   To configure just one project, run `artinarey connect opencode` from the project directory to write the entry into that project's `opencode.json`. Run `artinarey connect opencode --global` to write the global config, or use **Reconnect MCP** in the window to retry after a repair. Release users need to install or otherwise have access to the Artinarey CLI to run these commands. If you’re using a source checkout, run `node /path/to/Project-Artinarey/packages/cli/bin/artinarey connect opencode` from the project directory. To stop the daemon with the checkout’s CLI, use `node /path/to/Project-Artinarey/packages/cli/bin/artinarey daemon stop`.
 4. **Work gets assigned.** The senior dev splits a task, or you assign it directly. Overlapping scopes are rejected by code, and an idle persona on the same branch gets priority over a new session.
 5. **Risky calls ask you.** Anything that reaches outside the agent's worktree blocks until you approve it.
 6. **Branches are ready. You merge.** Nothing merges itself.
@@ -142,7 +142,7 @@ Artinarey is the office that fixes that. Each agent gets a private desk, an inte
 
 ## The personas
 
-A persona is a durable identity with a mailbox, a journal, and a home worktree. Sessions come and go; personas remember.
+A persona is a durable identity with a mailbox, a journal, and a home worktree. Sessions come and go; personas remember. Create one in the window's Personas tab with **New persona**, or from the CLI with `artinarey persona new <role> [name]`. Chat offers to create a persona when you pick a role that does not have one yet. A newly created persona has no home worktree until its first Chat, which assigns a worktree that is unbound and free of another persona's pending work; you can change that home later.
 
 | Persona | What they do | What they can't do |
 |---|---|---|
@@ -165,7 +165,7 @@ New sessions are completely independent and keep running even when the senior de
 Every working agent gets its own worktree and branch under `.worktrees/`. Create and adopt worktrees in the CLI or the window; the window shows the current worktrees and which persona lives where.
 
 ### Home worktrees
-Start a persona somewhere other than where it last worked and you get a warning in the CLI. You can also change a persona's home worktree in the window.
+Start a persona somewhere other than where it last worked and you get a warning in the CLI. You can also change a persona's home worktree in the window. A persona created in Chat gets its home automatically on the first message.
 
 ### Path leases
 Each task owns its paths. Overlaps are rejected up front. A git hook and a pre-merge check flag edits outside the lease. Shared hot files are handed to one task at a time.
@@ -227,7 +227,7 @@ export ARTINAREY_MODEL_MODEL="your-model"
 export ARTINAREY_MODEL_KEY="your-key"   # omit when the endpoint needs no key
 ```
 
-Window Chat is separate from the adapter: `gui.chat` sends a message to a running OpenCode session when one is available, and otherwise queues durable mail for the chosen persona (senior dev by default, also copied to senior dev when addressed elsewhere). These variables do not route Chat to the endpoint. `ARTINAREY_MODEL_KEY` stays in the adapter process and is not exposed to the `opencode serve` process it starts; the webview never receives it, and adapter status reports only whether a key is present.
+Window Chat is separate from the adapter. Choose a persona in Chat: if it has a running OpenCode session, your message goes to that session; otherwise Artinarey starts a new session for that persona in its home worktree and includes the persona's current todo note in the first prompt. A persona created in Chat gets its home worktree automatically on the first message, and its Chat task and lease are released when the session stops. Chat never drops a message into a mailbox. These variables do not route Chat to the endpoint. `ARTINAREY_MODEL_KEY` stays in the adapter process and is not exposed to the `opencode serve` process it starts; the webview never receives it, and adapter status reports only whether a key is present.
 
 Install dependencies from the Artinarey repository root:
 
@@ -295,6 +295,29 @@ M7/M8 shipped the whole window. The native shell holds the daemon token; the web
 `invoke('daemon_call', ...)` is only available from the Tauri shell; the webview holds no token or port. See [Running and testing Artinarey](docs/running-and-testing.md) for the daemon and window commands.
 
 </details>
+
+---
+
+## Keyboard shortcuts
+
+These shortcuts work in the desktop window. All except reconnect are ignored while a dialog is open.
+
+| Shortcut | What it does |
+|---|---|
+| Ctrl+Tab | Move to the next workspace tab. |
+| Ctrl+Shift+Tab | Move to the previous workspace tab. |
+| Ctrl+1 | Jump to the Tasks & leases tab. |
+| Ctrl+2 | Jump to the Sessions tab. |
+| Ctrl+3 | Jump to the Pre-merge tab. |
+| Ctrl+4 | Jump to the Audit tab. |
+| Ctrl+5 | There is no fifth workspace tab yet, so nothing changes. |
+| Ctrl+6 | There is no sixth workspace tab yet, so nothing changes. |
+| Ctrl+7 | There is no seventh workspace tab yet, so nothing changes. |
+| Ctrl+8 | There is no eighth workspace tab yet, so nothing changes. |
+| Ctrl+9 | There is no ninth workspace tab yet, so nothing changes. |
+| Ctrl+K | Focus the Chat message input, opening Chat first if needed. |
+| Ctrl+Enter | Send the message when the Chat input is focused. |
+| Ctrl+Shift+R | Reconnect MCP and show the result, even while a dialog is open. |
 
 ---
 

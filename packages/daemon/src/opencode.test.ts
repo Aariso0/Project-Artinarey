@@ -121,6 +121,23 @@ test('ensureServe starts one loopback server, persists a 0600 handle, and binds 
   }
 });
 
+test('createSession accepts the data envelope used by current OpenCode servers', async () => {
+  const s = setup();
+  try {
+    const { fetchImpl } = fakeFetch((call) => ({
+      ok: true, status: 200,
+      body: call.url.endsWith('/api/session') ? { data: { id: 'enveloped-session' } } : {},
+    }));
+    const serve = new OpencodeAdapter({ stateFile: s.stateFile, logDir: s.logDir, fetchImpl });
+    const state: ServeState = {
+      pid: process.pid, port: 45679, password: 'pw', startedAt: 'now',
+    };
+    assert.equal(await serve.createSession(state, '/worktrees/dev'), 'enveloped-session');
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
 test('a dead serve handle is replaced, not reused', async () => {
   const s = setup();
   try {

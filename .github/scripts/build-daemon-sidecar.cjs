@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..', '..');
 const defaultOut = path.join(root, 'apps', 'gui', 'src-tauri', 'resources', 'daemon');
 const entry = path.join(root, 'packages', 'daemon', 'src', 'sidecar.ts');
 const shimEntry = path.join(root, 'packages', 'shim', 'src', 'index.ts');
+const rolesDir = path.join(root, 'packages', 'core', 'roles');
 
 function parseArgs(argv) {
   let out = defaultOut;
@@ -57,6 +58,7 @@ function findInstalledPackage(name) {
 function build(out = defaultOut) {
   if (!fs.existsSync(entry)) throw new Error(`missing sidecar entry: ${entry}`);
   if (!fs.existsSync(shimEntry)) throw new Error(`missing shim entry: ${shimEntry}`);
+  if (!fs.existsSync(rolesDir)) throw new Error(`missing role cards: ${rolesDir}`);
   const sqlite = findInstalledPackage('better-sqlite3');
   const addon = prebuildName();
   if (!fs.existsSync(path.join(sqlite, 'prebuilds', addon))) {
@@ -94,6 +96,9 @@ function build(out = defaultOut) {
   fs.copyFileSync(path.join(sqlite, 'package.json'), path.join(sqliteOut, 'package.json'));
   fs.cpSync(path.join(sqlite, 'lib'), path.join(sqliteOut, 'lib'), { recursive: true });
   fs.copyFileSync(path.join(sqlite, 'prebuilds', addon), path.join(sqliteOut, 'prebuilds', addon));
+
+  // Committed role cards are the release defaults; user overrides still win.
+  fs.cpSync(rolesDir, path.join(out, 'roles'), { recursive: true });
 
   const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
   fs.copyFileSync(process.execPath, path.join(out, nodeBinary));

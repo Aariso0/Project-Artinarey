@@ -139,6 +139,56 @@ test('connect opencode writes an MCP entry and allow rules without clobbering co
   assert.ok(allowed.includes('bash'), 'existing rules must survive');
 });
 
+test('connect opencode --global reuses the core merge and prints the config path', async () => {
+  const dir = root();
+  const env = envFor(dir);
+  const cwd = join(dir, 'worktree');
+  const global = join(dir, 'config', 'opencode', 'opencode.json');
+  mkdirSync(join(dir, 'config', 'opencode'), { recursive: true });
+  writeFileSync(global, JSON.stringify({
+    theme: 'keep-global',
+    mcp: { servers: { other: { type: 'local', command: ['other'] } } },
+    permissions: [{ action: 'bash', resource: '*', effect: 'ask' }],
+  }));
+
+  const result = await captureMain(['connect', 'opencode', '--global'], env, cwd);
+  assert.equal(result.code, 0, `${result.err}${result.out}`);
+  assert.match(result.out, /connected/);
+  assert.ok(result.out.includes(global), `path missing from output: ${result.out}`);
+  assert.equal(existsSync(join(cwd, 'opencode.json')), false,
+    'the global command must not write a project config');
+
+  const config = JSON.parse(readFileSync(global, 'utf8')) as {
+    theme: string;
+    mcp: { servers: Record<string, { command: string[] }> };
+    permissions: Array<{ action: string; effect: string }>;
+  };
+  assert.equal(config.theme, 'keep-global');
+  assert.ok(config.mcp.servers.other);
+  assert.equal(config.mcp.servers.artinarey.command.length, 4);
+  assert.ok(config.mcp.servers.artinarey.command.some((part) => part.includes('packages/shim/src/index.ts')));
+  const actions = config.permissions.map((rule) => rule.action);
+  for (const tool of ['check_in', 'inbox', 'task_update', 'request_session']) {
+    assert.ok(actions.includes(`artinarey_${tool}`), `missing allow rule for ${tool}`);
+  }
+  assert.ok(actions.includes('bash'));
+});
+
+test('connect opencode --global reports invalid JSON without touching the file', async () => {
+  const dir = root();
+  const global = join(dir, 'config', 'opencode', 'opencode.json');
+  mkdirSync(join(dir, 'config', 'opencode'), { recursive: true });
+  writeFileSync(global, '{not json');
+
+  const result = await captureMain(
+    ['connect', 'opencode', '--global'], envFor(dir), join(dir, 'worktree'),
+  );
+  assert.equal(result.code, 1, result.out);
+  assert.match(result.err, /^invalid_config: /);
+  assert.ok(result.err.includes(global), `path missing from error: ${result.err}`);
+  assert.equal(readFileSync(global, 'utf8'), '{not json');
+});
+
 test('artinarey init registers a project, writes the marker, and is idempotent', async () => {
   const dir = root();
   const repo = join(dir, 'repo');
@@ -625,7 +675,7 @@ test('persona rehome refuses another project, unknown ids and missing arguments'
 
   const usage = await captureMain(['persona', 'rehome', 'dev-auth'], env, repo);
   assert.equal(usage.code, 2, usage.out);
-  assert.match(usage.err, /usage: artinarey persona list \| rehome <persona> <worktree>/);
+  assert.match(usage.err, /^usage: artinarey persona list \| new <role> \[name\] \| rehome <persona> <worktree>$/m);
   registry.close();
 });
 

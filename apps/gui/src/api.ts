@@ -1,8 +1,8 @@
 import type {
-  GuiMail, GuiPersona, GuiProject, GuiWorktree,
+  GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
 } from '../../../packages/daemon/src/gui.ts';
 export type {
-  GuiMail, GuiPersona, GuiProject, GuiWorktree,
+  GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
 } from '../../../packages/daemon/src/gui.ts';
 
 export type GuiProjectSetup = {
@@ -54,7 +54,14 @@ export type GuiApproval = {
   worktreeId: string | null; requestedAt: string;
 };
 
-export type GuiChatReply = { id: string; text: string; queued: boolean; copiedTo: string | null };
+export type GuiChatReply = {
+  id: string;
+  text: string;
+  queued: false;
+  copiedTo: null;
+  sessionId: string;
+  approvalId?: string;
+};
 
 export type GuiStorage = {
   dataRoot: string;
@@ -90,7 +97,9 @@ export type GuiApi = {
   createWorktree(projectId: string, branch: string, path?: string): Promise<{ id: string; path: string }>;
   adoptWorktree(projectId: string, path: string): Promise<{ id: string; path: string }>;
   setHomeWorktree(projectId: string, personaId: string, worktreeId: string): Promise<{ ok: true }>;
-  chat(projectId: string, message: string, recipient?: string, sessionId?: string): Promise<GuiChatReply>;
+  createPersona(projectId: string, role: string, name?: string): Promise<{ id: string }>;
+  chat(projectId: string, message: string, role: string, sessionId?: string): Promise<GuiChatReply>;
+  reconnectOpencode(): Promise<GuiReconnectResult>;
   storage(): Promise<GuiStorage>;
   setStorage(dataRoot: string): Promise<{ dataRoot: string }>;
   movePreflight(projectId: string, target: string): Promise<GuiMoveStatus>;
@@ -186,11 +195,13 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     adoptWorktree: (projectId, path) => get('adoptWorktree', { projectId, path }),
     setHomeWorktree: (projectId, personaId, worktreeId) =>
       get('setHomeWorktree', { projectId, personaId, worktreeId }),
-    chat: (projectId, message, recipient, sessionId) =>
+    createPersona: (projectId, role, name) =>
+      get('createPersona', { projectId, role, ...(name ? { name } : {}) }),
+    chat: (projectId, message, role, sessionId) =>
       get('chat', {
-        projectId, message,
-        ...(recipient ? { recipient } : {}), ...(sessionId ? { sessionId } : {}),
+        projectId, message, role, ...(sessionId ? { sessionId } : {}),
       }),
+    reconnectOpencode: () => get<GuiReconnectResult>('reconnectOpencode'),
     storage: () => get<GuiStorage>('storage'),
     setStorage: (dataRoot) => get('setStorage', { dataRoot }),
     movePreflight: (projectId, target) => get('movePreflight', { projectId, target }),

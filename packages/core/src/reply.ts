@@ -2,6 +2,27 @@ import type { ArtinareyErrorCode } from './errors.ts';
 
 export type ToolReply = { text: string; isError: boolean };
 
+/** Chat reply text is a protocol value: the window classifies by these forms. */
+export const CHAT_SENT_TEXT = 'Sent to the live session.';
+
+export function chatStartedText(sessionId: string): string {
+  return `Started session ${sessionId}.`;
+}
+
+/** A user Chat held by an approval: the message is retained, not delivered. */
+export function chatAwaitingApprovalText(approvalId: string): string {
+  return `Awaiting approval ${approvalId}. Your message will be sent when it is approved.`;
+}
+
+/** Compare against the shared form instead of inferring a label from prose. */
+export function isChatSessionStart(text: string, sessionId: string): boolean {
+  return text === chatStartedText(sessionId);
+}
+
+export function isChatAwaitingApproval(text: string, approvalId: string): boolean {
+  return text === chatAwaitingApprovalText(approvalId);
+}
+
 /** plan.md §18: what the agent is told for each error code. */
 const INSTRUCTION: Record<ArtinareyErrorCode, string> = {
   NO_PROJECT: 'Stop. Tell the user to run artinarey init.',

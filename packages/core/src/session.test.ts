@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
-  approvalFingerprint, appendSession, buildFirstPrompt, createApproval, endSession, fileMode,
-  getAutoApprove, isProcessAlive, pendingApproval, readApprovals, readRoleCard, readServeState,
-  readSessions, resolveApproval, riskyReasons, serveStateFile, setAutoApprove,
-  writeServeState, type SessionSummary,
+  approvalFingerprint, appendSession, buildFirstPrompt, createApproval,
+  endSession, fileMode, getAutoApprove, isProcessAlive, pendingApproval, readApprovals,
+  readRoleCard, readServeState, readSessions, resolveApproval, riskyReasons, serveStateFile,
+  setAutoApprove, writeServeState, type SessionSummary,
 } from './session.ts';
 import { newId } from './ids.ts';
 import { openRegistry } from './registry.ts';
@@ -163,24 +164,106 @@ test('risky detection names network, global git and outside paths but not local 
   assert.deepEqual(riskyReasons(`cat ${join(wt, 'src', 'a.ts')}`, wt), []);
 });
 
-test('the first prompt carries the role card, handoff, task, lease and check_in rule', () => {
+const committedRoles = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'roles');
+
+test('committed role cards state each identity and its working rules', () => {
+  const roles: Record<string, string> = {
+    'senior-dev': 'senior dev', developer: 'developer',
+    researcher: 'researcher', tester: 'tester',
+  };
+  for (const [role, label] of Object.entries(roles)) {
+    const card = readFileSync(join(committedRoles, `${role}.md`), 'utf8');
+    assert.match(card, new RegExp(label, 'i'));
+    assert.match(card, /may not/i);
+    assert.match(card, /check your inbox for new mail/i);
+    assert.match(card, /`todo\.md`/);
+    assert.match(card, /merges branches by hand/i);
+  }
+});
+
+test('role cards fall back to committed defaults when no override exists', () => {
   const root = temp();
   try {
-    mkdirSync(join(root, 'roles'), { recursive: true });
-    writeFileSync(join(root, 'roles', 'developer.md'), 'You are a developer.\n');
-    assert.equal(readRoleCard(join(root, 'roles'), 'developer'), 'You are a developer.');
-    assert.equal(readRoleCard(join(root, 'roles'), 'missing'), '');
+    const overrides = join(root, 'roles');
+    mkdirSync(overrides, { recursive: true });
+    for (const role of ['senior-dev', 'developer', 'researcher', 'tester']) {
+      const expected = readFileSync(join(committedRoles, `${role}.md`), 'utf8').trim();
+      assert.equal(readRoleCard(overrides, role), expected);
+      assert.ok(expected.length > 0);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an existing role-card override wins, including an empty one', () => {
+  const root = temp();
+  try {
+    const overrides = join(root, 'roles');
+    mkdirSync(overrides, { recursive: true });
+    const card = join(overrides, 'developer.md');
+    writeFileSync(card, 'Local developer instructions.\n');
+    assert.equal(readRoleCard(overrides, 'developer'), 'Local developer instructions.');
+    writeFileSync(card, '\n');
+    assert.equal(readRoleCard(overrides, 'developer'), '');
     const prompt = buildFirstPrompt({
       role: 'developer',
-      roleCard: 'You are a developer.',
+      roleCard: readRoleCard(overrides, 'developer'),
+      todo: '',
+      handoff: '',
+      task: { id: 'T-1', title: 'M5', scope: ['src/**'], body: 'Build the adapter.' },
+    });
+    assert.ok(prompt.startsWith('You are the developer.'));
+    assert.ok(!prompt.includes('You are a developer building'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the first prompt puts the live todo right after the role card and keeps the rules', () => {
+  const prompt = buildFirstPrompt({
+    role: 'developer',
+    roleCard: 'You are the project developer.',
+    todo: 'Doing: the lease gate.\nDone: reconnect tests.\nNext: Chat session.',
+    handoff: 'Finish the gate.',
+    message: 'Please continue with the gate.',
+    task: { id: 'T-9', title: 'Gate', scope: ['src/**'], body: '' },
+  });
+  assert.ok(prompt.startsWith('You are the project developer.\n\n## Persona todo\n'));
+  assert.match(prompt, /Done: reconnect tests\./);
+  assert.ok(prompt.indexOf('## Persona todo') < prompt.indexOf('## User message'));
+  assert.ok(prompt.indexOf('## User message') < prompt.indexOf('## Handoff from the previous persona'));
+  assert.match(prompt, /## Task T-9: Gate/);
+  assert.match(prompt, /## Scope \(your lease\)\n- src\/\*\*/);
+  assert.match(prompt, /[Cc]all `check_in` first/);
+  assert.match(prompt, /Check `inbox` at task start and end\./);
+
+  const fresh = buildFirstPrompt({
+    role: 'developer', roleCard: 'You are the project developer.', todo: '',
+    handoff: '', task: { id: 'T-1', title: 'Start', scope: ['**/*'], body: '' },
+  });
+  assert.match(fresh, /## Persona todo\nNo note yet\./);
+});
+
+test('an unknown role keeps the original first-prompt fallback', () => {
+  const root = temp();
+  try {
+    const overrides = join(root, 'roles');
+    mkdirSync(overrides, { recursive: true });
+    assert.equal(readRoleCard(overrides, 'admiral'), '');
+    const prompt = buildFirstPrompt({
+      role: 'admiral',
+      roleCard: readRoleCard(overrides, 'admiral'),
+      todo: '',
       handoff: 'Finish the tests.',
       task: { id: 'T-1', title: 'M5', scope: ['src/**', 'docs'], body: 'Build the adapter.' },
     });
-    assert.match(prompt, /You are a developer\./);
+    assert.ok(prompt.startsWith('You are the admiral.'));
     assert.match(prompt, /Finish the tests\./);
     assert.match(prompt, /Task T-1: M5/);
     assert.match(prompt, /- src\/\*\*/);
     assert.match(prompt, /[Cc]all `check_in` first/);
+    assert.match(prompt, /Check `inbox` at task start and end\./);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

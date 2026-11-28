@@ -1,15 +1,33 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowsLeftRight, CheckCircle, ClockClockwise, FolderOpen, GitBranch, HardDrives,
   ListChecks, Warning,
 } from '@phosphor-icons/react';
 import type {
-  GuiApproval, GuiAudit, GuiChatReply, GuiLease, GuiMoveStatus, GuiPreMerge,
+  DaemonError, GuiApproval, GuiAudit, GuiChatReply, GuiLease, GuiMoveStatus, GuiPreMerge,
   GuiProject, GuiSession, GuiStorage, GuiTask, GuiWorktree,
 } from './api.ts';
 import {
   Button, Chip, EmptyState, IconButton, Modal, Select, TextField, Toggle,
 } from './ui.tsx';
+import { CHAT_INPUT_ID, isChatSendShortcut, takeChatFocus } from './shortcuts.ts';
+// Shared with the daemon so Chat keeps one reply form; the window declares no
+// package dependency on core, so the helper is imported by path.
+import { isChatAwaitingApproval, isChatSessionStart } from '../../../packages/core/src/reply.ts';
+
+export const STANDARD_ROLES = ['senior-dev', 'developer', 'researcher', 'tester'] as const;
+
+/** A persona role is never preselected: choosing senior-dev can be a duplicate. */
+export function newPersonaRoleOptions(): Array<{ value: string; label: string }> {
+  return [
+    { value: '', label: 'Choose a role' },
+    ...STANDARD_ROLES.map((value) => ({ value, label: value })),
+  ];
+}
+
+export function canCreatePersona(role: string): boolean {
+  return Boolean(role);
+}
 
 export function Logo() {
   return <img className="logo" src="/logo-dark.svg" alt="Artinarey" width={32} height={32} />;
@@ -75,11 +93,15 @@ export function ProjectView({ rows }: { rows: GuiProject[] }) {
   );
 }
 
-export function PersonaView({ rows }: {
+export function PersonaView({ rows, onNew }: {
   rows: Array<{ id: string; role: string; name: string; worktreeId: string | null; running: boolean }>;
+  onNew: () => void;
 }) {
   return (
     <Panel id="personas" title="Personas" meta={`${rows.length} total`}>
+      <div className="form-actions">
+        <Button onClick={onNew}>New persona</Button>
+      </div>
       {rows.length === 0
         ? <EmptyState title="No personas" message="Personas appear here once a project has agents." />
         : (
@@ -296,42 +318,79 @@ export function ApprovalsView({ approvals, onDecide, busy = false }: {
   );
 }
 
-export function ChatView({ replies, onSend, busy }: {
+export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, onFocusHandled, modalOpen = false }: {
   replies: GuiChatReply[];
-  onSend: (message: string) => void;
+  roles: string[];
+  selectedRole: string;
+  onSelectRole: (role: string) => void;
+  onSend: (message: string, role: string) => Promise<boolean>;
   busy: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  focusSignal?: number;
+  onFocusHandled?: () => void;
+  modalOpen?: boolean;
 }) {
   const [draft, setDraft] = useState('');
-  function submit() {
+  const editGeneration = useRef(0);
+  useEffect(() => {
+    takeChatFocus(focusSignal, () => inputRef?.current?.focus(), () => onFocusHandled?.());
+  }, [focusSignal, inputRef, onFocusHandled]);
+  async function submit() {
     const message = draft.trim();
-    if (!message || busy) return;
-    onSend(message);
-    setDraft('');
+    if (!message || !selectedRole || busy) return;
+    const generation = editGeneration.current;
+    if (await onSend(message, selectedRole) && editGeneration.current === generation) setDraft('');
   }
   return (
     <Panel id="chat" title="Chat" meta={replies.length ? `${replies.length} replies` : undefined}>
       <div className="chat-thread" aria-live="polite">
         {replies.length === 0
-          ? <EmptyState title="Start a conversation" message="Messages go to a live session when one is running; otherwise they are queued as mail and copied to the senior dev." />
+          ? <EmptyState title="Start a conversation" message="Messages go to the selected persona's live session, or start a session when none is running." />
           : replies.map((reply) => (
             <div className="chat-reply" key={reply.id}>
               <p>{reply.text}</p>
               <span className="chat-meta">
-                {reply.queued ? 'queued as mail' : 'sent to session'}
-                {reply.copiedTo ? ` · copied to ${reply.copiedTo}` : ''}
+                {reply.approvalId && isChatAwaitingApproval(reply.text, reply.approvalId)
+                  ? 'awaiting approval'
+                  : isChatSessionStart(reply.text, reply.sessionId) ? 'started session' : 'sent to session'}
               </span>
             </div>
           ))}
       </div>
-      <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+      <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+        <Select
+          id="chat-persona"
+          label="Persona"
+          value={selectedRole}
+          options={[
+            { value: '', label: 'Choose a persona' },
+            ...roles.map((role) => ({ value: role, label: role })),
+          ]}
+          onChange={onSelectRole}
+        />
         <TextField
-          id="chat-message"
+          id={CHAT_INPUT_ID}
           label="Message"
           value={draft}
-          onChange={setDraft}
-          placeholder="Ask the senior dev to do something…"
+          onChange={(value) => {
+            editGeneration.current += 1;
+            setDraft(value);
+          }}
+          placeholder="Ask the persona to do something…"
+          inputRef={inputRef}
+          onKeyDown={(event) => {
+            if (isChatSendShortcut(event, event.currentTarget.id, modalOpen)) {
+              event.preventDefault();
+              void submit();
+            }
+          }}
         />
-        <Button variant="primary" type="submit" busy={busy} disabled={!draft.trim()}>Send</Button>
+        <Button
+          variant="primary"
+          type="submit"
+          busy={busy}
+          disabled={!draft.trim() || !selectedRole}
+        >Send</Button>
       </form>
     </Panel>
   );
@@ -473,6 +532,97 @@ export function NewWorktreeDialog({ open, onOpenChange, onCreate }: {
         onChange={setBranch}
         placeholder="artinarey/dev2"
       />
+    </Modal>
+  );
+}
+
+export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreate: (role: string, name: string) => Promise<DaemonError | null>;
+}) {
+  const [role, setRole] = useState<string>('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<DaemonError | null>(null);
+  function close() {
+    setRole('');
+    setName('');
+    setFailure(null);
+    setBusy(false);
+    onOpenChange(false);
+  }
+  async function create() {
+    if (!canCreatePersona(role) || busy) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const failure = await onCreate(role, name.trim());
+      if (failure) setFailure(failure);
+      else close();
+    } catch (err) {
+      setFailure({
+        code: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => { if (next) onOpenChange(true); else close(); }}
+      title="New persona"
+      description="Add a persona to this project."
+      footer={<>
+        <Button onClick={close}>Cancel</Button>
+        <Button
+          variant="primary"
+          disabled={!canCreatePersona(role) || busy}
+          onClick={() => void create()}
+        >
+          Create persona
+        </Button>
+      </>}
+    >
+      <Select
+        id="new-persona-role"
+        label="Role"
+        value={role}
+        options={newPersonaRoleOptions()}
+        onChange={(next) => { setRole(next); setFailure(null); }}
+      />
+      <TextField
+        id="new-persona-name"
+        label="Name"
+        value={name}
+        onChange={(next) => { setName(next); setFailure(null); }}
+        placeholder="Optional"
+        hint="Leave empty to use the role as the name."
+      />
+      {failure && <p role="alert">{failure.message}</p>}
+    </Modal>
+  );
+}
+
+export function PersonaMissingDialog({ open, role, onDecide }: {
+  open: boolean;
+  role: string;
+  onDecide: (create: boolean) => void;
+}) {
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => { if (!next) onDecide(false); }}
+      title="Persona not found"
+      description={`No ${role} persona exists in this project yet.`}
+      footer={<>
+        <Button onClick={() => onDecide(false)}>No</Button>
+        <Button variant="primary" onClick={() => onDecide(true)}>Yes, create persona</Button>
+      </>}
+    >
+      <p className="blocker-copy">Create {role} and send this message?</p>
     </Modal>
   );
 }

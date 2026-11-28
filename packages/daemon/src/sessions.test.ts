@@ -1,21 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createPersona, createTask, newId, openRegistry, readPersona, readTasks, resolveXdgPaths,
-  writeMarker, type Identity,
+  claimShared, createPersona, createTask, newId, openRegistry, readPersona, readTasks, readTodo,
+  releaseShared, resolveApproval, resolveXdgPaths, sharedOwners, uncoveredFiles, updateTask,
+  writeMarker,
+  writePersona, writeTodo,
+  type Identity,
 } from '@artinarey/core';
 import {
-  SessionSupervisor, spawnNotifier, type Notifier, type SessionAdapter, type TimerApi,
+  readChatSettlementState, SessionSupervisor, spawnNotifier,
+  type Notifier, type SessionAdapter, type TimerApi,
 } from './sessions.ts';
 import { dispatchTool, type RpcContext } from './tools.ts';
 
 type ServeState = { pid: number; port: number; password: string; startedAt: string };
 
 type FakeAdapter = SessionAdapter & {
-  prompts: Array<{ sessionId: string; text: string }>;
+  prompts: Array<{ sessionId: string; text: string; id?: string }>;
   sessions: string[];
   interrupted: string[];
   failPrompt: boolean;
@@ -23,7 +27,7 @@ type FakeAdapter = SessionAdapter & {
 };
 
 function fakeAdapter(): FakeAdapter {
-  const prompts: Array<{ sessionId: string; text: string }> = [];
+  const prompts: Array<{ sessionId: string; text: string; id?: string }> = [];
   const sessions: string[] = [];
   const interrupted: string[] = [];
   const state: ServeState = {
@@ -41,9 +45,9 @@ function fakeAdapter(): FakeAdapter {
       sessions.push(id);
       return id;
     },
-    async sendPrompt(_state, sessionId, text) {
+    async sendPrompt(_state, sessionId, text, id) {
       if (fake.failPrompt) throw new Error('prompt rejected');
-      prompts.push({ sessionId, text });
+      prompts.push({ sessionId, text, id });
     },
     async interrupt() {},
     async interruptSession(sessionId) {
@@ -247,6 +251,7 @@ test('the cap holds at three: the fourth spawn needs user approval and then resu
     assert.equal(blocked.ok, false);
     if (blocked.ok) return;
     assert.equal(blocked.code, 'CAP_REACHED');
+    assert.equal(blocked.pending, undefined, 'agent approvals stay errors, not pending delivery');
     assert.match(blocked.message, /token consumption/);
     assert.ok(blocked.approvalId);
     assert.equal(s.adapter.sessions.length, 3);
@@ -772,6 +777,1074 @@ test('reading summaries reconciles rows whose registry session has already ended
     assert.equal(sessions.find((x) => x.id === staleId)?.status, 'failed');
     assert.ok(sessions.find((x) => x.id === staleId)?.endedAt);
     assert.equal(sessions.find((x) => x.id === liveId)?.status, 'running');
+  } finally {
+    cleanup(s);
+  }
+});
+
+/** Chat uses the persona's home worktree, without the senior dev's seeded task. */
+function prepareChatPersona(s: ReturnType<typeof setup>, index = 0): void {
+  const personaId = s.devs[index]!;
+  writePersona(s.project.storeDir, personaId, {
+    ...readPersona(s.project.storeDir, personaId), home_worktree_id: s.worktreeIds[index + 1]!,
+  });
+  updateTask(s.project.storeDir, `T-${index}`, { status: 'done' });
+}
+
+/** A Chat task whose whole-tree lease is live until its session settles. */
+function chatTaskWithLease(s: ReturnType<typeof setup>): string {
+  const taskId = newId();
+  createTask(s.project.storeDir, {
+    id: taskId, projectId: s.project.id, title: 'Chat with dev0', scope: ['**/*'],
+    assignee: 'dev0', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+    branch: null, createdAt: new Date().toISOString(),
+  });
+  claimShared(s.project.storeDir, taskId, ['package.json']);
+  return taskId;
+}
+
+function writeChatSummary(
+  s: ReturnType<typeof setup>, id: string, taskId: string, pid: number,
+): void {
+  const dir = join(s.paths.cacheRoot, s.project.id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'sessions.jsonl'), JSON.stringify({
+    id, projectId: s.project.id, worktreeId: s.worktreeIds[1], personaId: s.devs[0],
+    vendor: 'opencode', vendorSessionId: 'v-chat', pid, startedAt: 'now',
+    endedAt: null, status: 'running', logFile: '/tmp/chat', chatTaskId: taskId,
+  }) + '\n');
+}
+
+/** A Chat task plus another persona's pending work in its home worktree. */
+function chatTaskWithPendingWork(s: ReturnType<typeof setup>): { caller: Identity; taskId: string } {
+  prepareChatPersona(s);
+  const taskId = newId();
+  createTask(s.project.storeDir, {
+    id: taskId, projectId: s.project.id, title: 'Chat with dev0', scope: ['**/*'],
+    assignee: 'dev0', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+    branch: null, createdAt: new Date().toISOString(),
+  });
+  createTask(s.project.storeDir, {
+    id: newId(), projectId: s.project.id, title: 'Other persona work', scope: ['src/**'],
+    assignee: 'senior-dev', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+    branch: null, createdAt: new Date().toISOString(),
+  });
+  claimShared(s.project.storeDir, taskId, ['package.json']);
+  return {
+    taskId,
+    caller: {
+      projectId: s.project.id, worktreeId: s.worktreeIds[1]!, markerDir: s.root,
+      storeDir: s.project.storeDir, personaId: undefined, role: 'user',
+    },
+  };
+}
+
+test('a user Chat start reuses the supervisor with the todo and message in the first prompt', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    writeTodo(s.project.storeDir, s.devs[0]!, 'Doing: the gate.\nDone: tests.\nNext: Chat.', 'dev0');
+    const result = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'Please finish the gate.');
+    assert.equal(result.ok, true, result.ok ? '' : `${result.code}: ${result.message}`);
+    if (!result.ok) return;
+    assert.equal(result.session.personaId, s.devs[0]);
+    assert.equal(result.session.worktreeId, s.worktreeIds[1]);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
+
+    const prompt = s.adapter.prompts[0]!.text;
+    assert.match(s.adapter.prompts[0]!.id ?? '', /^msg_/, 'OpenCode prompt ids start with msg_');
+    assert.ok(prompt.startsWith('You are Dev 0.\n\n## Persona todo\nDoing: the gate.'));
+    assert.match(prompt, /## User message\nPlease finish the gate\./);
+    assert.match(prompt, /## Task \S+: Chat with dev0/);
+    assert.match(prompt, /## Scope \(your lease\)\n- \*\*\/\*/);
+    assert.match(prompt, /[Cc]all `check_in` first/);
+    assert.match(prompt, /Check `inbox` at task start and end\./);
+    assert.equal(readTodo(s.project.storeDir, s.devs[0]!), 'Doing: the gate.\nDone: tests.\nNext: Chat.');
+
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.deepEqual(task!.scope, ['**/*']);
+    assert.equal(task!.worktreeId, s.worktreeIds[1]);
+    assert.deepEqual(uncoveredFiles([task!], ['package.json', 'src/nested/file.ts', 'docs/readme.md']), []);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('each Chat first prompt gets its own msg_ id', async () => {
+  async function startInFreshProject(): Promise<string | undefined> {
+    const s = setup(2);
+    try {
+      prepareChatPersona(s);
+      const result = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+      assert.equal(result.ok, true, result.ok ? '' : result.message);
+      return s.adapter.prompts[0]!.id;
+    } finally {
+      cleanup(s);
+    }
+  }
+
+  const ids = [await startInFreshProject(), await startInFreshProject()];
+  for (const id of ids) assert.match(id ?? '', /^msg_/);
+  assert.equal(new Set(ids).size, 2, 'a fresh first prompt never reuses a vendor message id');
+});
+
+test('a user Chat start refuses an occupied worktree and a live persona with typed errors', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    s.registry.bindings.bind(s.caller.personaId!, s.worktreeIds[1]!);
+    const blocked = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'DIRECTORY_BUSY');
+    assert.equal(s.adapter.sessions.length, 0, 'no second session was launched');
+
+    // Once the directory is free, a Chat session starts normally.
+    s.registry.bindings.release(s.caller.personaId!);
+    const first = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : first.message);
+    const live = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'again');
+    assert.equal(live.ok, false);
+    if (live.ok) return;
+    assert.equal(live.code, 'LEASE_OVERLAP', 'the active worktree-wide lease blocks a second start');
+    assert.equal(s.adapter.sessions.length, 1);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a Chat start ignores unfinished work in another worktree', async () => {
+  const s = setup(3);
+  try {
+    prepareChatPersona(s);
+    const result = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(result.ok, true, result.ok ? '' : `${result.code}: ${result.message}`);
+    if (!result.ok) return;
+    assert.equal(result.session.worktreeId, s.worktreeIds[1]);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a Chat start still refuses pending work in its home worktree', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    createTask(s.project.storeDir, {
+      id: newId(), projectId: s.project.id, title: 'Other persona work', scope: ['src/**'],
+      assignee: 'senior-dev', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+      branch: null, createdAt: new Date().toISOString(),
+    });
+    const blocked = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'LEASE_OVERLAP');
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a Chat start still serialises a shared file claimed in another worktree', async () => {
+  const s = setup(3);
+  try {
+    prepareChatPersona(s);
+    claimShared(s.project.storeDir, 'T-1', ['package.json']);
+    const blocked = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'LEASE_OVERLAP');
+    assert.equal(s.adapter.sessions.length, 0);
+
+    releaseShared(s.project.storeDir, 'T-1');
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a live Chat claims shared files so another worktree cannot start a Chat', async () => {
+  const s = setup(3);
+  try {
+    prepareChatPersona(s, 0);
+    prepareChatPersona(s, 1);
+    const first = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : `${first.code}: ${first.message}`);
+    if (!first.ok) return;
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), first.session.chatTaskId);
+
+    const second = await s.supervisor.startForUser(s.project.id, s.devs[1]!, 'hello');
+    assert.equal(second.ok, false);
+    if (second.ok) return;
+    assert.equal(second.code, 'LEASE_OVERLAP');
+    assert.match(second.message, /package\.json/);
+    assert.equal(s.adapter.sessions.length, 1, 'the second Chat never launched');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('rejecting an over-cap Chat releases the lease it created', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    const chatTask = readTasks(s.project.storeDir).find((task) => task.title === 'Chat with dev0');
+    assert.ok(chatTask);
+    await supervisor.approve(capped.approvalId!, 'rejected');
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === chatTask!.id)?.status, 'done');
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${chatTask!.id}"`));
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a pending spawn approval for another task cannot own a new Chat', async () => {
+  const s = setup(3);
+  try {
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), notifier: () => {}, timers: s.timers, spawnCap: 0,
+    });
+    const input = { persona_id: s.devs[1]!, task_id: 'T-1' };
+    const other = await supervisor.requestSession(s.caller, input);
+    assert.ok(!other.ok && other.approvalId);
+    assert.deepEqual(await supervisor.requestSession(s.caller, input), other);
+    prepareChatPersona(s);
+    updateTask(s.project.storeDir, 'T-1', { status: 'done' });
+
+    const chat = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.ok(!chat.ok && chat.approvalId);
+    assert.notEqual(chat.approvalId, other.approvalId);
+    const { approval } = await supervisor.approve(chat.approvalId, 'rejected');
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.equal(approval.payload?.task_id, task.id);
+    assert.equal(task.status, 'done');
+    assert.equal(supervisor.approvals().find((row) => row.id === other.approvalId)?.status, 'pending');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a user Chat start over the cap stays a typed approval and resumes for the user', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.equal(capped.code, 'CAP_REACHED');
+    assert.equal(capped.pending, true, 'a user Chat is pending delivery, not an error');
+    assert.ok(capped.approvalId);
+    assert.match(capped.message, /awaiting approval/i);
+    assert.equal(s.adapter.sessions.length, 0);
+
+    const approved = await supervisor.approve(capped.approvalId!, 'approved', 'user');
+    assert.ok(approved.spawn, 'approval resumes the spawn');
+    assert.equal(approved.spawn.ok, true, approved.spawn.ok ? '' : approved.spawn.message);
+    assert.equal(s.adapter.prompts[0]?.text.includes('## User message\nhello'), true);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('rejecting a user-authorized pending_work approval releases the Chat lease', async () => {
+  const s = setup(2);
+  try {
+    const { caller, taskId } = chatTaskWithPendingWork(s);
+    const blocked = await s.supervisor.requestSession(caller, {
+      persona_id: s.devs[0]!, task_id: taskId, worktree_id: s.worktreeIds[1]!,
+      user_message: 'hello',
+    }, { userAuthorized: true });
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'NEEDS_CONFIRMATION');
+    assert.ok(blocked.approvalId);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+
+    const resolved = await s.supervisor.approve(blocked.approvalId!, 'rejected', 'user');
+    assert.equal(resolved.approval.status, 'rejected');
+    assert.equal(resolved.spawn, undefined);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('resolving a user-authorized active_worktree conflict releases the Chat lease', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const taskId = newId();
+    createTask(s.project.storeDir, {
+      id: taskId, projectId: s.project.id, title: 'Chat with dev0', scope: ['**/*'],
+      assignee: 'dev0', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+      branch: null, createdAt: new Date().toISOString(),
+    });
+    claimShared(s.project.storeDir, taskId, ['package.json']);
+    s.registry.bindings.bind(s.caller.personaId!, s.worktreeIds[1]!);
+    const caller: Identity = {
+      ...s.caller, worktreeId: s.worktreeIds[1]!, markerDir: s.root,
+    };
+
+    const blocked = await s.supervisor.requestSession(caller, {
+      persona_id: s.devs[0]!, task_id: taskId, worktree_id: s.worktreeIds[1]!,
+      user_message: 'hello',
+    }, { userAuthorized: true });
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'NEEDS_CONFIRMATION');
+    const approval = s.supervisor.approvals().find((row) => row.id === blocked.approvalId);
+    assert.equal(approval?.kind, 'active_worktree');
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+
+    const resolved = await s.supervisor.approve(blocked.approvalId!, 'approved', 'user');
+    assert.equal(resolved.approval.status, 'approved');
+    assert.equal(resolved.spawn, undefined, 'approval does not override the worktree conflict');
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('approving a user-authorized pending_work approval releases the Chat lease', async () => {
+  const s = setup(2);
+  try {
+    const { caller, taskId } = chatTaskWithPendingWork(s);
+    const blocked = await s.supervisor.requestSession(caller, {
+      persona_id: s.devs[0]!, task_id: taskId, worktree_id: s.worktreeIds[1]!,
+      user_message: 'hello',
+    }, { userAuthorized: true });
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'NEEDS_CONFIRMATION');
+    assert.ok(blocked.approvalId);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+
+    const resolved = await s.supervisor.approve(blocked.approvalId!, 'approved', 'user');
+    assert.equal(resolved.approval.status, 'approved');
+    assert.equal(resolved.spawn, undefined);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a persona created without a home gets one on its first Chat', async () => {
+  const s = setup(2);
+  try {
+    updateTask(s.project.storeDir, 'T-0', { status: 'done' });
+    const researcher = createPersona(
+      s.registry, s.project.storeDir, s.project.id, 'researcher', 'Researcher',
+    );
+    assert.equal(readPersona(s.project.storeDir, researcher).home_worktree_id, null);
+
+    const started = await s.supervisor.startForUser(s.project.id, researcher, 'look into it');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+    assert.equal(readPersona(s.project.storeDir, researcher).home_worktree_id,
+      started.session.worktreeId);
+    assert.equal(s.registry.bindings.forWorktree(started.session.worktreeId)?.id, researcher);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('stopping a Chat session settles its task and lease', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.equal(task!.status, 'in_progress');
+
+    assert.equal(await s.supervisor.stopSession(started.session.id), true);
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${task!.id}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed shared release is retried after the Chat task is already done', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.ok(started.ok && started.session.chatTaskId);
+    const taskId = started.session.chatTaskId;
+    const file = join(s.project.storeDir, 'events', 'leases.jsonl');
+    const [sharedFile] = claimShared(s.project.storeDir, taskId, ['package.json']);
+    assert.ok(sharedFile);
+    renameSync(file, file + '.saved');
+    mkdirSync(file);
+
+    await assert.rejects(s.supervisor.stopSession(started.session.id), { code: 'EISDIR' });
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    const retry = (index: number) => (s.timers.handles[index] as { callback: () => void }).callback();
+    retry(0); // The store is still unavailable.
+    rmSync(file, { recursive: true });
+    renameSync(file + '.saved', file);
+    assert.equal(sharedOwners(s.project.storeDir).get(sharedFile), taskId);
+
+    retry(1);
+    assert.equal(sharedOwners(s.project.storeDir).has(sharedFile), false);
+    assert.equal(s.timers.handles.length, 2);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a confirmed stop frees the held persona even when the task journal is unavailable', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    s.adapter.failPrompt = true;
+    s.adapter.failInterrupt = true;
+    const failed = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(failed.ok, false);
+    const running = s.supervisor.sessions(s.project.id).find((row) => row.status === 'running');
+    assert.ok(running);
+    const file = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(file, file + '.saved');
+    mkdirSync(file);
+
+    s.adapter.failInterrupt = false;
+    await assert.rejects(s.supervisor.stopSession(running.id), { code: 'EISDIR' });
+    assert.equal(s.supervisor.sessions(s.project.id)[0]?.status, 'stopped');
+    rmSync(file, { recursive: true });
+    renameSync(file + '.saved', file);
+    (s.timers.handles[0] as { callback: () => void }).callback();
+
+    s.adapter.failPrompt = false;
+    const retry = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'again');
+    assert.ok(retry.ok, retry.message);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('an unconfirmed first-prompt cleanup keeps the Chat lease until a confirmed stop', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    s.adapter.failPrompt = true;
+    s.adapter.failInterrupt = true;
+    const failed = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(failed.ok, false);
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.equal(task!.status, 'in_progress');
+    const leaseJournal = join(s.project.storeDir, 'events', 'leases.jsonl');
+    assert.equal(readFileSync(leaseJournal, 'utf8').includes('"type":"shared_release"'), false,
+      'no release while the vendor may still run');
+
+    s.adapter.failInterrupt = false;
+    const running = s.supervisor.sessions(s.project.id).find((row) => row.status === 'running');
+    assert.ok(running);
+    assert.equal(await s.supervisor.stopSession(running!.id), true);
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
+    assert.match(readFileSync(leaseJournal, 'utf8'),
+      new RegExp(`"type":"shared_release","taskId":"${task!.id}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed Chat lease claim rolls back the task and launches nothing', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers,
+      claimShared: () => { throw new Error('claim rejected'); },
+    });
+    const blocked = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'LEASE_OVERLAP');
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.equal(task!.status, 'done');
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a rejected Chat launch settles its task and keeps the original error', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers,
+      claimShared: (storeDir, taskId) => {
+        renameSync(tasksFile, `${tasksFile}.saved`);
+        mkdirSync(tasksFile);
+        return claimShared(storeDir, taskId, ['package.json']);
+      },
+    });
+
+    await assert.rejects(
+      supervisor.startForUser(s.project.id, s.devs[0]!, 'hello'),
+      { code: 'EISDIR' },
+    );
+    assert.equal(s.adapter.sessions.length, 0, 'no vendor session was requested');
+
+    rmSync(tasksFile, { recursive: true, force: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), task!.id);
+    assert.equal(s.timers.handles.length, 1, 'settlement is queued for retry');
+
+    const retry = s.timers.handles[0] as { callback: () => void };
+    retry.callback();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a rejected Chat approval settles its lease when the audit write fails', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+      claimShared: (storeDir, taskId) => claimShared(storeDir, taskId, ['package.json']),
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    const taskId = readTasks(s.project.storeDir)
+      .find((row) => row.title === 'Chat with dev0')?.id;
+    assert.ok(taskId);
+
+    const auditFile = join(s.project.storeDir, 'events', 'audit.jsonl');
+    rmSync(auditFile, { force: true });
+    mkdirSync(auditFile, { recursive: true });
+    await assert.rejects(
+      supervisor.approve(capped.approvalId!, 'rejected', 'user'),
+      { code: 'EISDIR' },
+    );
+    const approval = supervisor.approvals().find((row) => row.id === capped.approvalId);
+    assert.equal(approval?.status, 'rejected', 'the decision was committed');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('an approval that fails before commit stays retryable', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+      claimShared: (storeDir, taskId) => claimShared(storeDir, taskId, ['package.json']),
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    const taskId = readTasks(s.project.storeDir)
+      .find((row) => row.title === 'Chat with dev0')?.id;
+    assert.ok(taskId);
+
+    const approvalsFile = join(s.project.storeDir, 'events', 'approvals.jsonl');
+    const saved = `${approvalsFile}.saved`;
+    renameSync(approvalsFile, saved);
+    mkdirSync(approvalsFile);
+    await assert.rejects(
+      supervisor.approve(capped.approvalId!, 'rejected', 'user'),
+      { code: 'EISDIR' },
+    );
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'in_progress');
+
+    rmSync(approvalsFile, { recursive: true, force: true });
+    renameSync(saved, approvalsFile);
+    const resolved = await supervisor.approve(capped.approvalId!, 'rejected', 'user');
+    assert.equal(resolved.approval.status, 'rejected');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed approval resume settles the Chat lease when the approving worktree is gone', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    s.registry.worktrees.delete(s.worktreeIds[1]!);
+
+    const resumed = await supervisor.approve(capped.approvalId!, 'approved', 'user');
+    assert.ok(resumed.spawn);
+    assert.equal(resumed.spawn!.ok, false);
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${task!.id}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed resumed Chat launch settles its lease without a replacement approval', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    s.registry.personas.delete(s.devs[0]!);
+
+    const resumed = await supervisor.approve(capped.approvalId!, 'approved', 'user');
+    assert.ok(resumed.spawn);
+    assert.equal(resumed.spawn!.ok, false);
+    if (resumed.spawn!.ok) return;
+    assert.equal(resumed.spawn!.code, 'NOT_FOUND');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
+    assert.equal(resumed.spawn!.approvalId, undefined, 'no replacement approval owns the task');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('terminal Chat retries read project state once per reconciliation pass', () => {
+  const s = setup(2);
+  try {
+    let reads = 0;
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), notifier: () => {}, timers: s.timers,
+      readChatState: (storeDir, summaryFile) => {
+        reads++;
+        return readChatSettlementState(storeDir, summaryFile);
+      },
+    });
+    const dir = join(s.paths.cacheRoot, s.project.id);
+    mkdirSync(dir, { recursive: true });
+    const rows = Array.from({ length: 20 }, (_, index) => JSON.stringify({
+      id: `terminal-${index}`, projectId: s.project.id, worktreeId: s.worktreeIds[1],
+      personaId: s.devs[0], vendor: 'opencode', vendorSessionId: `v-${index}`,
+      pid: process.pid, startedAt: 'now', endedAt: 'now', status: 'failed',
+      logFile: '/tmp/log', chatTaskId: `missing-${index}`,
+    }));
+    writeFileSync(join(dir, 'sessions.jsonl'), `${rows.join('\n')}\n`);
+
+    supervisor.sessions(s.project.id);
+    assert.equal(reads, 1, 'reconciliation reads each journal once, not once per terminal row');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('duplicate terminal rows settle a Chat lease once', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    const dir = join(s.paths.cacheRoot, s.project.id);
+    mkdirSync(dir, { recursive: true });
+    const rows = ['first', 'second'].map((name) => JSON.stringify({
+      id: name, projectId: s.project.id, worktreeId: s.worktreeIds[1],
+      personaId: s.devs[0], vendor: 'opencode', vendorSessionId: `v-${name}`,
+      pid: process.pid, startedAt: 'now', endedAt: 'now', status: 'failed',
+      logFile: '/tmp/log', chatTaskId: taskId,
+    }));
+    writeFileSync(join(dir, 'sessions.jsonl'), `${rows.join('\n')}\n`);
+
+    s.supervisor.sessions(s.project.id);
+    const tasks = readFileSync(join(s.project.storeDir, 'events', 'tasks.jsonl'), 'utf8')
+      .split('\n').filter((line) => line.includes(`"taskId":"${taskId}"`)
+        && line.includes('"status":"done"'));
+    assert.equal(tasks.length, 1);
+    const releases = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8')
+      .split('\n').filter((line) => line.includes('"type":"shared_release"')
+        && line.includes(taskId));
+    assert.equal(releases.length, 1);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('startup settles a resolved Chat approval with no session summary', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+      claimShared: (storeDir, taskId) => claimShared(storeDir, taskId, ['package.json']),
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    resolveApproval(s.project.storeDir, capped.approvalId!, 'rejected', 'user');
+    const taskId = readTasks(s.project.storeDir)
+      .find((row) => row.title === 'Chat with dev0')?.id;
+    assert.ok(taskId);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+
+    const restarted = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), timers: fakeTimers(),
+    });
+    restarted.adopt();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('startup ignores resolved approvals without a user-authorized Chat task', async () => {
+  const s = setup(2);
+  try {
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), notifier: () => {}, timers: s.timers, spawnCap: 0,
+    });
+    const capped = await supervisor.requestSession(s.caller, {
+      persona_id: s.devs[0]!, task_id: 'T-0',
+    });
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    resolveApproval(s.project.storeDir, capped.approvalId!, 'rejected', 'user');
+
+    const restarted = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), timers: fakeTimers(),
+    });
+    restarted.adopt();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === 'T-0')?.status,
+      'in_progress');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('startup approval recovery keeps a running Chat task open', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers, spawnCap: 0,
+      claimShared: (storeDir, taskId) => claimShared(storeDir, taskId, ['package.json']),
+    });
+    const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(capped.ok, false);
+    if (capped.ok) return;
+    assert.ok(capped.approvalId);
+    resolveApproval(s.project.storeDir, capped.approvalId!, 'approved', 'user');
+    const taskId = readTasks(s.project.storeDir)
+      .find((row) => row.title === 'Chat with dev0')?.id;
+    assert.ok(taskId);
+    writeChatSummary(s, newId(), taskId, process.pid);
+
+    const restarted = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), timers: fakeTimers(),
+    });
+    restarted.adopt();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status,
+      'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('adoption isolates an unreadable Chat journal and continues to other projects', () => {
+  const s = setup();
+  try {
+    const firstTaskId = chatTaskWithLease(s);
+    mkdirSync(join(s.paths.cacheRoot, s.project.id), { recursive: true });
+    writeFileSync(join(s.paths.cacheRoot, s.project.id, 'sessions.jsonl'), JSON.stringify({
+      id: newId(), projectId: s.project.id, worktreeId: s.worktreeIds[1],
+      personaId: s.devs[0], vendor: 'opencode', vendorSessionId: 'v-first',
+      pid: 99999999, startedAt: 'now', endedAt: 'now', status: 'failed',
+      logFile: '/tmp/log', chatTaskId: firstTaskId,
+    }) + '\n');
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+
+    const other = s.registry.projects.create({
+      name: 'Other', repoCommonDir: '/r/.git', storeDir: join(s.root, 'other-store'),
+    });
+    mkdirSync(other.storeDir, { recursive: true });
+    const otherTaskId = newId();
+    createTask(other.storeDir, {
+      id: otherTaskId, projectId: other.id, title: 'Chat with dev0', scope: ['**/*'],
+      assignee: 'dev0', status: 'in_progress', worktreeId: newId(), branch: null,
+      createdAt: new Date().toISOString(),
+    });
+    claimShared(other.storeDir, otherTaskId, ['package.json']);
+    mkdirSync(join(s.paths.cacheRoot, other.id), { recursive: true });
+    writeFileSync(join(s.paths.cacheRoot, other.id, 'sessions.jsonl'), JSON.stringify({
+      id: newId(), projectId: other.id, worktreeId: newId(), personaId: s.devs[0],
+      vendor: 'opencode', vendorSessionId: 'v-other', pid: 99999999,
+      startedAt: 'now', endedAt: 'now', status: 'failed', logFile: '/tmp/log',
+      chatTaskId: otherTaskId,
+    }) + '\n');
+
+    assert.doesNotThrow(() => s.supervisor.adopt());
+    assert.equal(readTasks(other.storeDir).find((row) => row.id === otherTaskId)?.status, 'done');
+    assert.equal(sharedOwners(other.storeDir).has('package.json'), false);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), firstTaskId);
+    assert.equal(s.timers.handles.length, 1, 'the failed project is queued for retry');
+
+    rmSync(tasksFile, { recursive: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const retry = s.timers.handles[0] as { callback: () => void };
+    retry.callback();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === firstTaskId)?.status,
+      'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('adoption settles the Chat task for a dead session', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    writeChatSummary(s, newId(), taskId, 99999999);
+    s.supervisor.adopt();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed Chat settlement is retried after restart from its terminal summary', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    writeChatSummary(s, newId(), taskId, 99999999);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+    assert.doesNotThrow(() => s.supervisor.adopt(), 'startup isolates the unreadable journal');
+    rmSync(tasksFile, { recursive: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+
+    const restarted = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), timers: fakeTimers(),
+    });
+    restarted.adopt();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('summary reconciliation settles the Chat task for an ended session', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    const id = s.registry.sessions.append({
+      projectId: s.project.id, worktreeId: s.worktreeIds[1]!, personaId: s.devs[0]!,
+      vendor: 'opencode', startedAt: 'now', createdBinding: false,
+    });
+    s.registry.sessions.end(id, new Date().toISOString());
+    writeChatSummary(s, id, taskId, process.pid);
+    const sessions = s.supervisor.sessions(s.project.id);
+    assert.equal(sessions.find((row) => row.id === id)?.status, 'failed');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed reconciliation retries the Chat task after restart', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    const id = s.registry.sessions.append({
+      projectId: s.project.id, worktreeId: s.worktreeIds[1]!, personaId: s.devs[0]!,
+      vendor: 'opencode', startedAt: 'now', createdBinding: false,
+    });
+    s.registry.sessions.end(id, new Date().toISOString());
+    writeChatSummary(s, id, taskId, process.pid);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+    const failed = s.supervisor.sessions(s.project.id);
+    assert.equal(failed.find((row) => row.id === id)?.status, 'failed');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
+    assert.equal(s.timers.handles.length, 1, 'the failed settlement is queued for retry');
+    rmSync(tasksFile, { recursive: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const retry = s.timers.handles[0] as { callback: () => void };
+    retry.callback();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+
+    const restarted = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), timers: fakeTimers(),
+    });
+    assert.equal(restarted.sessions(s.project.id).find((row) => row.id === id)?.status, 'failed');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('an unrelated failed Chat settlement does not interrupt a delivered spawn', async () => {
+  const s = setup(2);
+  try {
+    const staleTaskId = chatTaskWithLease(s);
+    const staleId = s.registry.sessions.append({
+      projectId: s.project.id, worktreeId: s.worktreeIds[1]!, personaId: s.devs[0]!,
+      vendor: 'opencode', startedAt: 'now', createdBinding: false,
+    });
+    s.registry.sessions.end(staleId, new Date().toISOString());
+    writeChatSummary(s, staleId, staleTaskId, process.pid);
+    const approvalsFile = join(s.project.storeDir, 'events', 'approvals.jsonl');
+    mkdirSync(approvalsFile, { recursive: true });
+
+    const result = await s.supervisor.requestSession(s.caller, {
+      persona_id: s.devs[0]!, task_id: 'T-0',
+    });
+    assert.equal(result.ok, true, result.ok ? '' : `${result.code}: ${result.message}`);
+    if (!result.ok) return;
+    assert.equal(result.session.status, 'running');
+    assert.deepEqual(s.adapter.interrupted, [], 'the delivered vendor was not interrupted');
+    assert.equal(s.supervisor.sessions(s.project.id).find((row) => row.id === staleId)?.status,
+      'failed');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === staleTaskId)?.status,
+      'in_progress', 'the failed settlement is still pending');
+    assert.equal(s.timers.handles.length, 1, 'the failed settlement is queued for retry');
+
+    rmSync(approvalsFile, { recursive: true, force: true });
+    const retry = s.timers.handles[0] as { callback: () => void };
+    retry.callback();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === staleTaskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a Chat session already stopped after its first prompt settles the task', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const release = gatePrompt(s.adapter);
+    const launch = s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    await waitFor(() => s.registry.sessions.list(s.project.id).length === 1);
+    const id = s.registry.sessions.list(s.project.id)[0]!.id;
+    s.registry.sessions.end(id, new Date().toISOString());
+    release();
+
+    const result = await launch;
+    assert.equal(result.ok, true, result.ok ? '' : result.message);
+    if (!result.ok) return;
+    assert.notEqual(result.session.status, 'running');
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${task!.id}"`));
   } finally {
     cleanup(s);
   }

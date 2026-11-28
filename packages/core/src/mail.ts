@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { ArtinareyError } from './errors.ts';
 import { isUlid, newId } from './ids.ts';
+import { containsSecretMaterial } from './secrets.ts';
 import { appendJournal, atomicWrite, withProjectLock } from './store.ts';
 
 export type MailKind =
@@ -51,13 +52,6 @@ const SENIOR_DEV = 'senior-dev';
 const USER = 'user';
 const WILDCARDS = new Set(['*', 'all', '@all', 'everyone', '@everyone']);
 
-// A tripwire, not a scanner: catch obvious pasted credentials and key blocks.
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key)\s*=/i,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /^\s*[A-Z][A-Z0-9_]{2,}\s*=\s*\S+/m,
-];
-
 function reject(reason: string): ValidationResult {
   return { ok: false, reason };
 }
@@ -77,7 +71,7 @@ export function validateMail(input: MailInput, ctx: MailContext): ValidationResu
   if (Buffer.byteLength(input.body, 'utf8') > BODY_LIMIT) return reject('body exceeds the 8 KB limit');
 
   const searchable = `${input.subject}\n${input.action}\n${input.body}`;
-  if (SECRET_PATTERNS.some((pattern) => pattern.test(searchable))) {
+  if (containsSecretMaterial(searchable)) {
     return reject('body appears to contain a secret; remove it and link to a secure location');
   }
 

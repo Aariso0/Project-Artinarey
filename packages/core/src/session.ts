@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ArtinareyError } from './errors.ts';
 import { appendJournal, atomicWrite } from './store.ts';
 import type { Registry } from './registry.ts';
@@ -207,6 +208,8 @@ export type SessionSummary = {
   endedAt: string | null;
   status: SessionStatus;
   logFile: string;
+  /** User Chat task owned by this session; settled only after the session stops. */
+  chatTaskId?: string;
 };
 
 export function sessionLogFile(cacheRoot: string, projectId: string): string {
@@ -272,23 +275,38 @@ export function roleCardFile(rolesDir: string, role: string): string {
   return join(rolesDir, `${role}.md`);
 }
 
+/** The committed cards sit beside src/ in a checkout and beside daemon.mjs in a bundle. */
+function defaultRoleCardFile(role: string): string | undefined {
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  return [
+    join(moduleDir, '..', 'roles', `${role}.md`),
+    join(moduleDir, 'roles', `${role}.md`),
+  ].find((file) => existsSync(file));
+}
+
+/** An existing override wins, even when it is empty; only a missing card falls back. */
 export function readRoleCard(rolesDir: string, role: string): string {
-  const file = roleCardFile(rolesDir, role);
-  if (!existsSync(file)) return '';
-  return readFileSync(file, 'utf8').trim();
+  const override = roleCardFile(rolesDir, role);
+  const file = existsSync(override) ? override : defaultRoleCardFile(role);
+  return file ? readFileSync(file, 'utf8').trim() : '';
 }
 
 export type FirstPromptInput = {
   role: string;
   roleCard: string;
+  todo: string;
   handoff: string;
   task: { id: string; title: string; scope: string[]; body: string };
+  /** A user's Chat message, delivered with the first prompt of a new session. */
+  message?: string;
 };
 
-/** New sessions get the role card, handoff note and the lease, not old context. */
+/** New sessions get the role card, live todo and lease, not old context. */
 export function buildFirstPrompt(input: FirstPromptInput): string {
   const sections = [
     input.roleCard || `You are the ${input.role}.`,
+    `## Persona todo\n${input.todo || 'No note yet. Record what you are doing, what is done and what is planned next; check new mail before major tasks.'}`,
+    input.message ? `## User message\n${input.message}` : '',
     input.handoff ? `## Handoff from the previous persona\n${input.handoff}` : '',
     `## Task ${input.task.id}: ${input.task.title}\n${input.task.body}`,
     `## Scope (your lease)\n${input.task.scope.map((path) => `- ${path}`).join('\n')}`,

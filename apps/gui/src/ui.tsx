@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, ReactNode, RefObject } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tabs from '@radix-ui/react-tabs';
 import { AnimatePresence, motion } from 'motion/react';
@@ -86,7 +86,7 @@ export function Toggle({
 }
 
 export function TextField({
-  id, label, value, onChange, placeholder, error, type = 'text', hint,
+  id, label, value, onChange, placeholder, error, type = 'text', hint, inputRef, onKeyDown,
 }: {
   id: string;
   label: string;
@@ -96,11 +96,14 @@ export function TextField({
   error?: string | null;
   type?: string;
   hint?: string;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
 }) {
   return (
     <label className="field" htmlFor={id}>
       <span className="field-label">{label}</span>
       <input
+        ref={inputRef}
         id={id}
         type={type}
         className={`field-input${error ? ' field-input-error' : ''}`}
@@ -109,6 +112,7 @@ export function TextField({
         aria-invalid={Boolean(error)}
         aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
       />
       {error
         ? <span className="field-error" id={`${id}-error`}>{error}</span>
