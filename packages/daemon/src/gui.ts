@@ -11,6 +11,7 @@ import {
 import {
   deleteOldStore, preflightMove, readMove, startMove, undoMove,
 } from './move.ts';
+import { releaseBundle, reconnectOpencode, type AutoConnectResult } from './opencode-autoconnect.ts';
 import type { RpcRequest, RpcResponse } from './server.ts';
 import type { SessionSupervisor } from './sessions.ts';
 import type { RpcContext } from './tools.ts';
@@ -106,6 +107,9 @@ export type GuiApproval = {
 };
 
 export type GuiChatReply = { id: string; text: string; queued: boolean; copiedTo: string | null };
+
+/** A skipped connection is a normal reply, not an RPC error. */
+export type GuiReconnectResult = AutoConnectResult;
 
 export type GuiStorage = {
   dataRoot: string;
@@ -617,6 +621,11 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
           queued: true,
           copiedTo: record.cc.includes('senior-dev') ? 'senior-dev' : null,
         });
+      }
+      case 'gui.reconnectOpencode': {
+        const bundle = releaseBundle();
+        if (!bundle) return ok(request.id, { status: 'skipped', reason: 'shim_missing' });
+        return ok(request.id, reconnectOpencode(setupEnv(ctx.paths), bundle));
       }
       case 'gui.storage': {
         const dataRoot = loadConfig(join(ctx.paths.configDir, 'config.json')).dataRoot

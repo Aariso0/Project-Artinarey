@@ -209,6 +209,15 @@ test('project setup methods reject missing input with a typed error', async (t) 
   }
 });
 
+test('gui.reconnectOpencode returns a typed status instead of throwing when skipped', async (t) => {
+  const s = setup();
+  track(t, s);
+  const reply = await handleGuiRequest({ id: '1', method: 'gui.reconnectOpencode' }, ctx(s));
+  assert.equal(reply.ok, true);
+  // A source checkout has no bundled shim: the method reports the skip.
+  assert.deepEqual(reply.ok ? reply.result : null, { status: 'skipped', reason: 'shim_missing' });
+});
+
 test('gui.projects marks a missing store offline and rejects non-gui methods', async (t) => {
   const s = setup();
   track(t, s);
