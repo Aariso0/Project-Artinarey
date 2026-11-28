@@ -657,8 +657,11 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     try {
       writeTodo(identity.storeDir, identity.personaId!, body, binding.role);
     } catch (err) {
-      const e = err as { code?: ArtinareyErrorCode; message?: string };
-      return toolFail(id, e.code ?? 'INVALID_INPUT', e.message ?? 'todo rejected');
+      // Node filesystem codes are not tool codes; keep typed validation errors and
+      // classify storage faults so the agent receives complete stop/next guidance.
+      const code = err instanceof ArtinareyError ? err.code : 'STORE_OFFLINE';
+      const message = err instanceof Error ? err.message : String(err);
+      return toolFail(id, code, message);
     }
     return toolOk(id, ok('Todo updated.', unread(ctx, identity), 'inbox'));
   }

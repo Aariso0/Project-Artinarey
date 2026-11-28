@@ -659,10 +659,44 @@ test('update_todo writes the claiming persona\'s note and validates before it wr
   for (const body of ['', '   \n', 'x'.repeat(8 * 1024 + 1), 'API_KEY=abc123']) {
     const rejected = await client.call('update_todo', { body });
     assert.equal(rejected.ok, false, JSON.stringify(rejected));
-    if (!rejected.ok) assert.equal(rejected.error.code, 'INVALID_INPUT');
+    if (!rejected.ok) {
+      assert.equal(rejected.error.code, 'INVALID_INPUT');
+      assert.match(rejected.error.message, /Stop\. Fix the arguments and retry\./);
+      assert.match(rejected.error.message, /\nunread: 0\nnext: fix the arguments$/);
+    }
   }
   assert.equal(readTodo(s.project.storeDir, dev), 'Doing: the gate.\nNext: Chat.',
     'rejected bodies never replace the note');
+});
+
+test('update_todo maps filesystem failures to STORE_OFFLINE with complete guidance', async (t) => {
+  const s = setup();
+  const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev-a', 'Dev A');
+  const cleanup = track(t, s);
+
+  const started = await serve(s);
+  cleanup.server = started.server;
+  const client = await openClient(started.socketPath);
+  cleanup.clients.push(client);
+  await attach(client, s.worktrees[0]!);
+  await claim(client, dev);
+
+  const personaPath = join(s.project.storeDir, 'personas', dev);
+  rmSync(personaPath, { recursive: true, force: true });
+  writeFileSync(personaPath, 'blocked');
+  try {
+    const failed = await client.call('update_todo', { body: 'Doing: the gate.' });
+    assert.equal(failed.ok, false, JSON.stringify(failed));
+    if (!failed.ok) {
+      assert.equal(failed.error.code, 'STORE_OFFLINE');
+      assert.match(failed.error.message, /^STORE_OFFLINE: /);
+      assert.match(failed.error.message, /Stop\. Tell the user the store is unavailable\./);
+      assert.match(failed.error.message, /\nunread: 0\nnext: tell the user$/);
+      assert.doesNotMatch(failed.error.message, /undefined/);
+    }
+  } finally {
+    rmSync(personaPath, { force: true });
+  }
 });
 
 test('a repeat claim refreshes ownership so disconnect releases the binding', async (t) => {
