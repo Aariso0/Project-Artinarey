@@ -1286,6 +1286,45 @@ test('a failed Chat lease claim rolls back the task and launches nothing', async
   }
 });
 
+test('a rejected Chat launch settles its task and keeps the original error', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
+      timers: s.timers,
+      claimShared: (storeDir, taskId) => {
+        renameSync(tasksFile, `${tasksFile}.saved`);
+        mkdirSync(tasksFile);
+        return claimShared(storeDir, taskId, ['package.json']);
+      },
+    });
+
+    await assert.rejects(
+      supervisor.startForUser(s.project.id, s.devs[0]!, 'hello'),
+      { code: 'EISDIR' },
+    );
+    assert.equal(s.adapter.sessions.length, 0, 'no vendor session was requested');
+
+    rmSync(tasksFile, { recursive: true, force: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), task!.id);
+    assert.equal(s.timers.handles.length, 1, 'settlement is queued for retry');
+
+    const retry = s.timers.handles[0] as { callback: () => void };
+    retry.callback();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a failed approval resume settles the Chat lease when the approving worktree is gone', async () => {
   const s = setup(2);
   try {

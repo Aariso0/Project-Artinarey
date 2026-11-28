@@ -491,9 +491,17 @@ export class SessionSupervisor {
       return fail(e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
     }
 
-    const result = await this.requestSession(caller, {
-      persona_id: personaId, task_id: taskId, worktree_id: worktree.id, user_message: message,
-    }, { userAuthorized: true });
+    let result: SpawnResult;
+    try {
+      result = await this.requestSession(caller, {
+        persona_id: personaId, task_id: taskId, worktree_id: worktree.id, user_message: message,
+      }, { userAuthorized: true });
+    } catch (err) {
+      // A launch that rejects before it creates a session still owns its Chat
+      // task. Keep the original failure while releasing that lease.
+      try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* original error wins */ }
+      throw err;
+    }
     if (!result.ok && !result.approvalId) {
       // Nothing launched: settle unless an approval or a live vendor session owns the task.
       this.settleChatTask(storeDir, projectId, taskId);
