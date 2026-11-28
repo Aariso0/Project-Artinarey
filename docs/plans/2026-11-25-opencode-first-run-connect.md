@@ -1,5 +1,7 @@
 # First-run OpenCode MCP auto-connect (released app)
 
+> Status (2026-11-28): the design below is kept as written. Reconnect now retries on every bundled daemon launch, re-checks the global config rather than trusting the marker, and is also available manually from the window (**Reconnect MCP**) and `artinarey connect opencode --global`. Invalid JSON is reported in the daemon log and left untouched.
+
 ## Context
 
 `artinarey connect opencode` already adds the Artinarey MCP server to a project's
