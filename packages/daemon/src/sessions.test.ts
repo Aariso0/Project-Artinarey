@@ -842,6 +842,24 @@ test('a user Chat start reuses the supervisor with the todo and message in the f
   }
 });
 
+test('each Chat first prompt gets its own msg_ id', async () => {
+  async function startInFreshProject(): Promise<string | undefined> {
+    const s = setup(2);
+    try {
+      prepareChatPersona(s);
+      const result = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+      assert.equal(result.ok, true, result.ok ? '' : result.message);
+      return s.adapter.prompts[0]!.id;
+    } finally {
+      cleanup(s);
+    }
+  }
+
+  const ids = [await startInFreshProject(), await startInFreshProject()];
+  for (const id of ids) assert.match(id ?? '', /^msg_/);
+  assert.equal(new Set(ids).size, 2, 'a fresh first prompt never reuses a vendor message id');
+});
+
 test('a user Chat start refuses an occupied worktree and a live persona with typed errors', async () => {
   const s = setup(2);
   try {
