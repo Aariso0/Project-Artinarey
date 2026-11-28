@@ -251,7 +251,7 @@ export class SessionSupervisor {
         worktreeId: worktree.id,
         markerDir: worktree.path,
         storeDir: this.storeOf(approval.projectId),
-        personaId: null,
+        personaId: undefined,
         role: 'user',
       };
     }
@@ -393,7 +393,7 @@ export class SessionSupervisor {
 
     const caller: Identity = {
       projectId, worktreeId: worktree.id, markerDir: worktree.path,
-      storeDir, personaId: null, role: 'user',
+      storeDir, personaId: undefined, role: 'user',
     };
     const taskId = newId();
     const scope = ['**/*'];

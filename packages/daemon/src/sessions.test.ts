@@ -849,7 +849,8 @@ test('a user Chat start over the cap stays a typed approval and resumes for the 
     prepareChatPersona(s);
     const supervisor = new SessionSupervisor({
       registry: s.registry, paths: s.paths, adapter: s.adapter,
-      rolesDir: join(s.root, 'roles'), notifier: s.notifier,
+      rolesDir: join(s.root, 'roles'),
+      notifier: (message) => { s.notices.push(message); },
       timers: s.timers, spawnCap: 0,
     });
     const capped = await supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
@@ -860,7 +861,8 @@ test('a user Chat start over the cap stays a typed approval and resumes for the 
     assert.equal(s.adapter.sessions.length, 0);
 
     const approved = await supervisor.approve(capped.approvalId!, 'approved', 'user');
-    assert.equal(approved.spawn?.ok, true, approved.spawn?.ok ? '' : approved.spawn?.message);
+    assert.ok(approved.spawn, 'approval resumes the spawn');
+    assert.equal(approved.spawn.ok, true, approved.spawn.ok ? '' : approved.spawn.message);
     assert.equal(s.adapter.prompts[0]?.text.includes('## User message\nhello'), true);
   } finally {
     cleanup(s);
