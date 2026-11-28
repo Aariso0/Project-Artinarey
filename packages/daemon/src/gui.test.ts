@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   appendJournal, appendSession, buildIndex, createTask, loadConfig, newId, openRegistry,
-  readPersona, resolveXdgPaths, serializeMail, sessionLogFile, withProjectLock, writeMarker,
+  readPersona, readSessions, resolveXdgPaths, serializeMail, sessionLogFile, writeMarker,
   type SessionSummary,
 } from '@artinarey/core';
 import {
@@ -68,7 +68,7 @@ function ctx(s: Fixture): RpcContext {
   return { registry: s.registry, paths: s.paths };
 }
 
-function seedRunningSession(s: Fixture, personaId: string, worktreeId: string): void {
+function seedRunningSession(s: Fixture, personaId: string, worktreeId: string): string {
   const session: SessionSummary = {
     id: newId(),
     projectId: s.project.id,
@@ -83,6 +83,7 @@ function seedRunningSession(s: Fixture, personaId: string, worktreeId: string): 
     logFile: sessionLogFile(s.paths.cacheRoot, s.project.id),
   };
   appendSession(session.logFile, session);
+  return session.id;
 }
 
 function seedMail(s: Fixture, index: number, createdAt: string, recipient = 'dev0'): void {
@@ -451,6 +452,100 @@ function supervisorCtx(s: Fixture, overrides: Record<string, unknown> = {}): Rpc
   return { ...ctx(s), supervisor: supervisor as unknown as RpcContext['supervisor'] };
 }
 
+test('gui.chat delivers to the chosen persona\'s live session and writes no mail', async (t) => {
+  const s = setup();
+  track(t, s);
+  const liveId = seedRunningSession(s, s.personaIds[1]!, s.worktreeIds[1]!);
+  const summaries = readSessions(sessionLogFile(s.paths.cacheRoot, s.project.id));
+  const sent: Array<{ id: string; text: string }> = [];
+  const started: unknown[] = [];
+  const supervisor = supervisorCtx(s, {
+    sessions: () => summaries,
+    sendMessage: async (id: string, text: string) => { sent.push({ id, text }); return true; },
+    startForUser: async (...args: unknown[]) => { started.push(args); return { ok: true }; },
+  });
+
+  const response = await handleGuiRequest({
+    id: 'chat', method: 'gui.chat',
+    params: { projectId: s.project.id, role: 'dev0', message: 'Continue the work.' },
+  }, supervisor);
+  assert.equal(response.ok, true, response.ok ? '' : response.error.message);
+  const reply = response.ok ? response.result as Record<string, unknown> : {};
+  assert.deepEqual(Object.keys(reply).sort(), ['copiedTo', 'id', 'queued', 'sessionId', 'text']);
+  assert.equal(reply.text, 'Sent to the live session.');
+  assert.equal(reply.queued, false);
+  assert.equal(reply.copiedTo, null);
+  assert.equal(reply.sessionId, liveId);
+  assert.deepEqual(sent, [{ id: liveId, text: 'Continue the work.' }]);
+  assert.deepEqual(started, []);
+  assert.equal(existsSync(join(s.project.storeDir, 'mail')), false, 'no mail file from Chat');
+});
+
+test('gui.chat starts a supervisor session with a typed reply and no mail fallback', async (t) => {
+  const s = setup();
+  track(t, s);
+  const started: unknown[][] = [];
+  const supervisor = supervisorCtx(s, {
+    sessions: () => [],
+    startForUser: async (...args: unknown[]) => {
+      started.push(args);
+      return { ok: true, session: { id: 'session-fresh' } };
+    },
+  });
+  const response = await handleGuiRequest({
+    id: 'chat', method: 'gui.chat',
+    params: { projectId: s.project.id, role: 'dev0', message: 'Start the work.' },
+  }, supervisor);
+  assert.equal(response.ok, true, response.ok ? '' : response.error.message);
+  assert.deepEqual(response.ok ? response.result : null, {
+    id: (response.ok ? response.result as { id: string } : null)?.id,
+    text: 'Started session session-fresh.', queued: false, copiedTo: null,
+    sessionId: 'session-fresh',
+  });
+  assert.deepEqual(started, [[s.project.id, s.personaIds[1], 'Start the work.']]);
+  assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
+
+  const unknownPersona = await handleGuiRequest({
+    id: 'unknown', method: 'gui.chat',
+    params: { projectId: s.project.id, role: 'nobody', message: 'hello' },
+  }, supervisor);
+  assert.equal(unknownPersona.ok, false);
+  if (!unknownPersona.ok) assert.equal(unknownPersona.error.code, 'NOT_FOUND');
+
+  const capped = supervisorCtx(s, {
+    sessions: () => [],
+    startForUser: async () => ({ ok: false, code: 'CAP_REACHED', message: 'cap reached', approvalId: 'a-1' }),
+  });
+  const blocked = await handleGuiRequest({
+    id: 'capped', method: 'gui.chat',
+    params: { projectId: s.project.id, role: 'dev0', message: 'hello' },
+  }, capped);
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) assert.equal(blocked.error.code, 'CAP_REACHED');
+  assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
+});
+
+test('gui.chat refuses a failed live send instead of queuing mail', async (t) => {
+  const s = setup();
+  track(t, s);
+  seedRunningSession(s, s.personaIds[1]!, s.worktreeIds[1]!);
+  const summaries = readSessions(sessionLogFile(s.paths.cacheRoot, s.project.id));
+  let starts = 0;
+  const supervisor = supervisorCtx(s, {
+    sessions: () => summaries,
+    sendMessage: async () => false,
+    startForUser: async () => { starts++; return { ok: true }; },
+  });
+  const response = await handleGuiRequest({
+    id: 'chat', method: 'gui.chat',
+    params: { projectId: s.project.id, role: 'dev0', message: 'hello' },
+  }, supervisor);
+  assert.equal(response.ok, false);
+  if (!response.ok) assert.equal(response.error.code, 'SESSION_SEND_FAILED');
+  assert.equal(starts, 0);
+  assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
+});
+
 test('the full GUI surface returns typed read-only snapshots with no bodies or secrets', async (t) => {
   const s = setupAcceptance(t);
   seedTask(s);
@@ -504,6 +599,9 @@ test('GUI actions validate input and keep user decisions on the daemon side', as
   const s = setupAcceptance(t);
   const supervisor = supervisorCtx(s, {
     approve: async (id: string) => ({ approval: { id, status: 'rejected' } }),
+    startForUser: async () => ({ ok: true, session: {
+      id: 'session-fresh', personaId: s.personaIds[1], worktreeId: s.worktreeIds[1],
+    } }),
   });
 
   const approved = await handleGuiRequest({
@@ -536,14 +634,26 @@ test('GUI actions validate input and keep user decisions on the daemon side', as
     { id: '6', method: 'gui.stopSession', params: { id: 'session-1' } }, supervisor);
   assert.deepEqual(stopped.ok ? stopped.result : null, { stopped: true });
 
+  const mailBefore = readdirSync(join(s.project.storeDir, 'mail'), { recursive: true }).length;
   const chat = await handleGuiRequest({
     id: '7', method: 'gui.chat',
+    params: { projectId: s.project.id, role: 'dev0', message: 'Please send the plan.' },
+  }, supervisor);
+  assert.equal(chat.ok, true, chat.ok ? '' : chat.error.message);
+  assert.deepEqual(chat.ok ? chat.result : null, {
+    id: (chat.ok ? chat.result as { id: string } : null)?.id,
+    text: 'Started session session-fresh.', queued: false, copiedTo: null,
+    sessionId: 'session-fresh',
+  });
+  assert.equal(readdirSync(join(s.project.storeDir, 'mail'), { recursive: true }).length, mailBefore,
+    'Chat never writes mail');
+
+  const missingRole = await handleGuiRequest({
+    id: '7b', method: 'gui.chat',
     params: { projectId: s.project.id, message: 'Please send the plan.' },
-  }, ctx(s));
-  assert.equal(chat.ok, true);
-  const reply = chat.ok ? chat.result as { queued: boolean; copiedTo: string | null } : null;
-  assert.equal(reply?.queued, true);
-  assert.equal(reply?.copiedTo, null);
+  }, supervisor);
+  assert.equal(missingRole.ok, false);
+  if (!missingRole.ok) assert.equal(missingRole.error.code, 'INVALID_INPUT');
 
   const root = join(s.root, 'new-data-root');
   const setRoot = await handleGuiRequest(
@@ -615,25 +725,38 @@ test('pre-merge compares a branch against main and applies lease coverage', asyn
   );
 });
 
-test('chat reaches a live vendor session and falls back to durable mail', async (t) => {
-  const s = setupAcceptance(t);
-  const live = supervisorCtx(s, { sendMessage: async () => true });
-  const sent = await handleGuiRequest({
-    id: '1', method: 'gui.chat',
-    params: { projectId: s.project.id, message: 'Hello live session', sessionId: 'session-1' },
-  }, live);
-  const reply = sent.ok ? sent.result as { queued: boolean } : null;
-  assert.equal(sent.ok, true);
-  assert.equal(reply?.queued, false);
+test('chat never sends to another persona\'s named session', async (t) => {
+  const s = setup();
+  track(t, s);
+  const otherSession = seedRunningSession(s, s.personaIds[0]!, s.worktreeIds[0]!);
+  const summaries = readSessions(sessionLogFile(s.paths.cacheRoot, s.project.id));
+  const sent: string[] = [];
+  const started: unknown[][] = [];
+  const supervisor = supervisorCtx(s, {
+    sessions: () => summaries,
+    sendMessage: async (id: string) => { sent.push(id); return true; },
+    startForUser: async (...args: unknown[]) => {
+      started.push(args);
+      return { ok: true, session: { id: 'session-fresh' } };
+    },
+  });
 
-  const queued = await handleGuiRequest({
-    id: '2', method: 'gui.chat',
-    params: { projectId: s.project.id, message: 'Hello offline session', sessionId: 'session-1' },
-  }, ctx(s));
-  assert.equal((queued.ok ? queued.result as { queued: boolean } : null)?.queued, true);
+  const response = await handleGuiRequest({
+    id: '1', method: 'gui.chat',
+    params: {
+      projectId: s.project.id, role: 'dev0', message: 'hello',
+      sessionId: otherSession,
+    },
+  }, supervisor);
+  assert.equal(response.ok, true, response.ok ? '' : response.error.message);
+  assert.deepEqual(sent, [], 'the selected persona must not inherit another session');
+  assert.equal(started.length, 1);
+  assert.equal((response.ok ? response.result as { sessionId: string } : null)?.sessionId,
+    'session-fresh');
+  assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
 });
 
-test('chat queues mail to senior-dev before any persona is registered', async (t) => {
+test('chat refuses an unregistered persona without creating mail', async (t) => {
   const s = setup();
   track(t, s);
   const fresh = s.registry.projects.create({
@@ -644,63 +767,30 @@ test('chat queues mail to senior-dev before any persona is registered', async (t
 
   const reply = await handleGuiRequest({
     id: '1', method: 'gui.chat',
-    params: { projectId: fresh.id, message: 'Hello before any session' },
-  }, ctx(s));
-  assert.equal(reply.ok, true, reply.ok ? '' : reply.error.message);
-  assert.equal((reply.ok ? reply.result as { queued: boolean } : null)?.queued, true);
-
-  const mail = await handleGuiRequest({
-    id: '2', method: 'gui.mail', params: { projectId: fresh.id },
-  }, ctx(s));
-  assert.equal((mail.ok ? mail.result as unknown[] : []).length, 1);
+    params: { projectId: fresh.id, role: 'dev0', message: 'Hello before any persona' },
+  }, supervisorCtx(s, { sessions: () => [] }));
+  assert.equal(reply.ok, false);
+  if (!reply.ok) assert.equal(reply.error.code, 'NOT_FOUND');
+  assert.equal(existsSync(join(fresh.storeDir, 'mail')), false);
 });
 
-test('chat resolves the store path under the mail lock during a store switch', async (t) => {
-  const s = setup();
-  track(t, s);
-  const movedStore = join(s.paths.dataRoot, 'moved');
-  mkdirSync(movedStore, { recursive: true });
-
-  let chat!: Promise<RpcResponse>;
-  // Hold the same lock a store switch uses: the chat path must be read after
-  // the registry changes, not from the snapshot taken before the request.
-  await withProjectLock(s.project.id, async () => {
-    chat = handleGuiRequest({
-      id: '1', method: 'gui.chat',
-      params: { projectId: s.project.id, message: 'Hello during a move' },
-    }, ctx(s));
-    s.registry.projects.updateStoreDir(s.project.id, movedStore);
-  });
-
-  const reply = await chat;
-  assert.equal(reply.ok, true, reply.ok ? '' : reply.error.message);
-  const mail = await handleGuiRequest({
-    id: '2', method: 'gui.mail', params: { projectId: s.project.id },
-  }, ctx(s));
-  assert.equal((mail.ok ? mail.result as unknown[] : []).length, 1);
-  assert.equal(existsSync(join(s.project.storeDir, 'mail')), false, 'old store received the mail');
-});
-
-test('chat reports a committed mail when indexing fails after the write', async (t) => {
+test('chat cannot turn a supervisor failure into a mail write', async (t) => {
   const s = setup();
   track(t, s);
   const index = join(s.paths.cacheRoot, s.project.id, 'index.sqlite');
   mkdirSync(dirname(index), { recursive: true });
-  mkdirSync(index); // buildIndex cannot open a directory as a database
+  mkdirSync(index); // a broken index would have produced MAIL_PARTIAL on the old path
 
   const reply = await handleGuiRequest({
     id: '1', method: 'gui.chat',
-    params: { projectId: s.project.id, message: 'Index will fail' },
-  }, ctx(s));
+    params: { projectId: s.project.id, role: 'dev0', message: 'Index will fail' },
+  }, supervisorCtx(s, {
+    sessions: () => [],
+    startForUser: async () => ({ ok: false, code: 'STORE_OFFLINE', message: 'supervisor offline' }),
+  }));
   assert.equal(reply.ok, false);
-  if (!reply.ok) {
-    assert.equal(reply.error.code, 'MAIL_PARTIAL');
-    assert.match(reply.error.message, /mail \S+ is committed/);
-    assert.match(reply.error.message, /do not resend/);
-    assert.match(reply.error.message, new RegExp(`reindex ${s.project.id}\\b`));
-  }
-  const files = readdirSync(join(s.project.storeDir, 'mail'), { recursive: true });
-  assert.equal(files.some((file) => String(file).endsWith('.md')), true, 'mail was not committed');
+  if (!reply.ok) assert.equal(reply.error.code, 'STORE_OFFLINE');
+  assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
 });
 
 test('Move preflight is read-only; a crash mid-copy resumes and verifies', async (t) => {

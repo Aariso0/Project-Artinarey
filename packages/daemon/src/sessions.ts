@@ -225,7 +225,13 @@ export class SessionSupervisor {
     if (decision === 'approved' && resolved.kind === 'spawn_cap' && resolved.payload) {
       const caller = this.callerFromPayload(resolved);
       result.spawn = await this.requestSession(caller, resolved.payload as unknown as SpawnRequest,
-        { approved: true, userAuthorized: resolved.payload?.user_authorized === true });
+        { approved: true, userAuthorized: resolved.payload.user_authorized === true });
+    } else if (decision === 'rejected' && resolved.kind === 'spawn_cap'
+      && resolved.payload?.user_authorized === true && typeof resolved.payload.task_id === 'string') {
+      // Rejection means no session: drop the Chat lease instead of blocking the worktree.
+      const store = this.storeOf(approval.projectId);
+      updateTask(store, resolved.payload.task_id, { status: 'done' });
+      releaseShared(store, resolved.payload.task_id);
     }
     return result;
   }
@@ -645,7 +651,7 @@ export class SessionSupervisor {
     }
   }
 
-  /** M7 chat: deliver to a running vendor session; false means "queue as mail". */
+  /** Deliver to a running vendor session; false means the session refused the message. */
   async sendMessage(sessionId: string, text: string): Promise<boolean> {
     const session = this.registry.projects.list()
       .flatMap((project) => readSessions(this.summaryFile(project.id)))

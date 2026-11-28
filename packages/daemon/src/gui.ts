@@ -1,9 +1,9 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
-  ArtinareyError, branchChangedFiles, buildIndex, changedFiles, createPersona, getAutoApprove,
+  ArtinareyError, branchChangedFiles, changedFiles, createPersona, getAutoApprove,
   listGitWorktrees, loadConfig, newId, queryMail, readApprovals, readSessions, readTasks,
-  rehomePersona, resolveRepo, saveConfig, sendMail, sessionLogFile, setAutoApprove,
+  rehomePersona, resolveRepo, saveConfig, sessionLogFile, setAutoApprove,
   adoptWorktree as coreAdoptWorktree, createWorktree as coreCreateWorktree, planWorktree,
   cloneProjectInto, registerProjectAt, uncoveredFiles, type Project, type Registry,
   type SessionSummary, type XdgPaths,
@@ -106,7 +106,13 @@ export type GuiApproval = {
   requestedAt: string;
 };
 
-export type GuiChatReply = { id: string; text: string; queued: boolean; copiedTo: string | null };
+export type GuiChatReply = {
+  id: string;
+  text: string;
+  queued: false;
+  copiedTo: null;
+  sessionId: string;
+};
 
 /** A skipped connection is a normal reply, not an RPC error. */
 export type GuiReconnectResult = AutoConnectResult;
@@ -594,52 +600,42 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const project = knownProject(ctx, params.projectId);
         const message = str(params.message);
         if (!message) throw new ArtinareyError('INVALID_INPUT', 'chat needs a message');
-        const sessionId = str(params.sessionId);
-        if (sessionId && ctx.supervisor) {
+        const role = str(params.role)?.trim();
+        if (!role) throw new ArtinareyError('INVALID_INPUT', 'chat needs a persona role');
+        const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
+        if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+        if (!ctx.supervisor) {
+          throw new ArtinareyError('STORE_OFFLINE', 'session supervisor is unavailable');
+        }
+
+        const explicitSessionId = str(params.sessionId);
+        const liveSessions = sessionsOf(ctx.supervisor, ctx, project.id)
+          .filter((session) => session.personaId === persona.id && session.status === 'running');
+        // A named session targets the chosen persona; it must never send to another one.
+        const live = explicitSessionId
+          ? liveSessions.find((session) => session.id === explicitSessionId)
+          : liveSessions[0];
+        if (live) {
+          let delivered = false;
           try {
-            if (await ctx.supervisor.sendMessage(sessionId, message)) {
-              return ok(request.id, {
-                id: newId(), text: 'Sent to the live session.', queued: false, copiedTo: null,
-              });
-            }
-          } catch {
-            // A session that died mid-send falls back to durable mail.
+            delivered = await ctx.supervisor.sendMessage(live.id, message);
+          } catch (err) {
+            throw requestError('SESSION_SEND_FAILED', (err as Error).message ?? 'session send failed');
           }
+          if (!delivered) {
+            throw requestError('SESSION_SEND_FAILED', 'the live session could not accept the message');
+          }
+          return ok(request.id, {
+            id: newId(), text: 'Sent to the live session.', queued: false,
+            copiedTo: null, sessionId: live.id,
+          });
         }
-        const personas = ctx.registry.personas.list(project.id);
-        const recipient = str(params.recipient) ?? 'senior-dev';
-        const record = await sendMail(project.storeDir, {
-          from: 'user',
-          to: [recipient],
-          cc: recipient === 'senior-dev' ? [] : ['senior-dev'],
-          subject: 'Window message',
-          kind: 'question',
-          action: 'reply in the next session',
-          body: message,
-        }, {
-          knownPersonas: ['user', 'senior-dev', ...personas.map((persona) => persona.role)],
-          role: 'user',
-        }, {
-          // The registry path can change during a store move, so resolve it under
-          // the same lock that serialises the switch and its late-write sync.
-          lockKey: project.id,
-          resolveStoreDir: () => ctx.registry.projects.get(project.id)?.storeDir ?? project.storeDir,
-        });
-        const storeDir = ctx.registry.projects.get(project.id)?.storeDir ?? project.storeDir;
-        try {
-          buildIndex(join(ctx.paths.cacheRoot, project.id, 'index.sqlite'), storeDir);
-        } catch (err) {
-          throw new ArtinareyError(
-            'MAIL_PARTIAL',
-            `mail ${record.id} is committed but indexing failed: ${(err as Error).message}; do not resend; rebuild with artinarey reindex ${project.id}`,
-            record.id,
-          );
-        }
+
+        const result = await ctx.supervisor.startForUser(project.id, persona.id, message);
+        if (!result.ok) throw requestError(result.code, result.message);
         return ok(request.id, {
-          id: record.id,
-          text: 'Queued as mail for the next session.',
-          queued: true,
-          copiedTo: record.cc.includes('senior-dev') ? 'senior-dev' : null,
+          id: newId(), text: `Started session ${result.session.id}.`, queued: false,
+          copiedTo: null, sessionId: result.session.id,
         });
       }
       case 'gui.reconnectOpencode': {
