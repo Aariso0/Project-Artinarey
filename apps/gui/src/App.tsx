@@ -126,6 +126,21 @@ export function chatPersonaRoles(personas: GuiPersona[]): string[] {
   return [...present, ...STANDARD_ROLES.filter((role) => !present.includes(role))];
 }
 
+export type ChatRepliesByRole = Record<string, GuiChatReply[]>;
+
+/** Each persona keeps its own thread; choosing a persona never mixes conversations. */
+export function chatThread(repliesByRole: ChatRepliesByRole, role: string): GuiChatReply[] {
+  return repliesByRole[role] ?? [];
+}
+
+export function appendChatReply(
+  repliesByRole: ChatRepliesByRole,
+  role: string,
+  reply: GuiChatReply,
+): ChatRepliesByRole {
+  return { ...repliesByRole, [role]: [...chatThread(repliesByRole, role), reply] };
+}
+
 export type PersonaChatSend = {
   api: GuiApi;
   projectId: string;
@@ -137,6 +152,7 @@ export type PersonaChatSend = {
   onReply: (reply: GuiChatReply) => void;
   onError: (error: DaemonError) => void;
   onCreated: () => void;
+  onDelivered: () => void;
 };
 
 export type PendingChatDecide = (create: boolean) => void;
@@ -148,23 +164,26 @@ export function cancelPendingChat(ref: { current: PendingChatDecide | null }): v
 }
 
 /** A missing persona is created only after an explicit Yes; No never writes. */
-export async function sendChatToPersona(input: PersonaChatSend): Promise<void> {
+export async function sendChatToPersona(input: PersonaChatSend): Promise<boolean> {
   const { api, projectId, message, role, personaExists } = input;
-  if (!message || !role) return;
+  if (!message || !role) return false;
   if (!personaExists) {
-    if (!await input.confirmCreate()) return;
+    if (!await input.confirmCreate()) return false;
     try {
       await api.createPersona(projectId, role);
       input.onCreated();
     } catch (err) {
       input.onError(typedError(err));
-      return;
+      return false;
     }
   }
   try {
     input.onReply(await api.chat(projectId, message, role, input.sessionId));
+    input.onDelivered();
+    return true;
   } catch (err) {
     input.onError(typedError(err));
+    return false;
   }
 }
 
@@ -273,7 +292,7 @@ export function AppView({
 }) {
   const transition = useMotionTransition('spring');
   const [tab, setTab] = useState<TabValue>('tasks');
-  const [replies, setReplies] = useState<GuiChatReply[]>([]);
+  const [repliesByRole, setRepliesByRole] = useState<ChatRepliesByRole>({});
   const [chatBusy, setChatBusy] = useState(false);
   const [chatFocusSignal, setChatFocusSignal] = useState(0);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
@@ -284,6 +303,7 @@ export function AppView({
   const [newPersona, setNewPersona] = useState(false);
   const [adopt, setAdopt] = useState(false);
   const [chatRole, setChatRole] = useState('');
+  const replies = chatThread(repliesByRole, chatRole);
   const [pendingChat, setPendingChat] = useState<PendingChat | null>(null);
   const pendingChatDecide = useRef<PendingChatDecide | null>(null);
   const [blocker, setBlocker] = useState<Blocker | null>(null);
@@ -299,7 +319,7 @@ export function AppView({
   useEffect(() => {
     setMove(null);
     setTarget('');
-    setReplies([]);
+    setRepliesByRole({});
     setChatRole('');
     setPendingChat(null);
     return () => cancelPendingChat(pendingChatDecide);
@@ -520,26 +540,32 @@ export function AppView({
                   focusSignal={chatFocusSignal}
                   onFocusHandled={chatFocusHandled}
                   modalOpen={modalOpen}
-                  onSend={(message, role) => {
+                  onSend={async (message, role) => {
                     setChatBusy(true);
-                    void sendChatToPersona({
-                      api,
-                      projectId,
-                      message,
-                      role,
-                      personaExists: snapshots.personas.some((persona) => persona.role === role),
-                      confirmCreate: () => new Promise<boolean>((resolve) => {
-                        const decide: PendingChatDecide = (create) => {
-                          pendingChatDecide.current = null;
-                          resolve(create);
-                        };
-                        pendingChatDecide.current = decide;
-                        setPendingChat({ message, role, decide });
-                      }),
-                      onReply: (reply) => setReplies((current) => [...current, reply]),
-                      onError: onActionError,
-                      onCreated: onRefresh,
-                    }).finally(() => setChatBusy(false));
+                    try {
+                      return await sendChatToPersona({
+                        api,
+                        projectId,
+                        message,
+                        role,
+                        personaExists: snapshots.personas.some((persona) => persona.role === role),
+                        confirmCreate: () => new Promise<boolean>((resolve) => {
+                          const decide: PendingChatDecide = (create) => {
+                            pendingChatDecide.current = null;
+                            resolve(create);
+                          };
+                          pendingChatDecide.current = decide;
+                          setPendingChat({ message, role, decide });
+                        }),
+                        onReply: (reply) => setRepliesByRole((current) =>
+                          appendChatReply(current, role, reply)),
+                        onError: onActionError,
+                        onCreated: onRefresh,
+                        onDelivered: onRefresh,
+                      });
+                    } finally {
+                      setChatBusy(false);
+                    }
                   }}
                 />
               )}

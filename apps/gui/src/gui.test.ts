@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  App, AppView, cancelPendingChat, chatPersonaRoles, createScopeGuard, initialScopeState,
+  App, AppView, appendChatReply, cancelPendingChat, chatPersonaRoles, chatThread,
+  createScopeGuard, initialScopeState,
   loadSnapshots, mailRecipientOptions, reconnectMcp, reconnectNotice, refreshLoadedScope,
   scopeReducer, scopedMailQuery, sendChatToPersona, typedError, type PendingChatDecide,
   type ScopeState, type Snapshots,
@@ -168,7 +169,7 @@ test('view components render their own empty and loaded states', () => {
 
   const chat = renderView(createElement(ChatView, {
     replies: [], roles: chatPersonaRoles(snapshots.personas), selectedRole: '',
-    onSelectRole: () => {}, onSend: () => {}, busy: false,
+    onSelectRole: () => {}, onSend: async () => true, busy: false,
   }));
   assert.match(chat, /Start a conversation/);
   assert.match(chat, /<input\b/);
@@ -486,7 +487,7 @@ test('the chat selector lists current personas and the standard roles still miss
   const roles = chatPersonaRoles(snapshots.personas);
   assert.deepEqual(roles, ['senior-dev', 'dev0', 'dev1', 'developer', 'researcher', 'tester']);
   const chat = renderView(createElement(ChatView, {
-    replies: [], roles, selectedRole: '', onSelectRole: () => {}, onSend: () => {}, busy: false,
+    replies: [], roles, selectedRole: '', onSelectRole: () => {}, onSend: async () => true, busy: false,
   }));
   assert.match(chat, /Choose a persona/);
   assert.match(chat, /<option value="researcher">researcher<\/option>/);
@@ -505,11 +506,30 @@ test('chat labels follow the shared reply form, never reply prose', () => {
         sessionId: 's3',
       },
     ],
-    roles: ['dev0'], selectedRole: 'dev0', onSelectRole: () => {}, onSend: () => {}, busy: false,
+    roles: ['dev0'], selectedRole: 'dev0', onSelectRole: () => {}, onSend: async () => true, busy: false,
   }));
   assert.equal(chat.match(/sent to session/g)?.length, 2);
   assert.equal(chat.match(/started session/g)?.length, 1);
   assert.doesNotMatch(chat, /queued as mail|copied to/i);
+});
+
+test('Chat replies stay with the persona that received them', () => {
+  const first = {
+    id: 'r1', text: CHAT_SENT_TEXT, queued: false as const, copiedTo: null, sessionId: 's1',
+  };
+  const second = {
+    id: 'r2', text: chatStartedText('s2'), queued: false as const, copiedTo: null, sessionId: 's2',
+  };
+  const byRole = appendChatReply({}, 'dev0', first);
+  assert.deepEqual(chatThread(byRole, 'dev0'), [first]);
+  assert.deepEqual(chatThread(byRole, 'researcher'), [], 'switching personas cannot reuse another thread');
+  assert.deepEqual(appendChatReply(byRole, 'dev0', second), { dev0: [first, second] });
+  assert.deepEqual(appendChatReply(byRole, 'researcher', second), { dev0: [first], researcher: [second] });
+});
+
+test('the Chat composer clears its draft only after delivery succeeds', () => {
+  const source = readFileSync(join(here, 'components.tsx'), 'utf8');
+  assert.match(source, /if \(await onSend\(message, selectedRole\)\) setDraft\(''\);/);
 });
 
 type ChatTestApi = {
@@ -539,6 +559,29 @@ function fakeChatApi(failure?: { create?: DaemonError; chat?: DaemonError }): Ch
   return { api, created, chats };
 }
 
+test('sendChatToPersona reports delivery so a cancelled or failed send keeps the draft', async () => {
+  const failure: DaemonError = { code: 'SESSION_SEND_FAILED', message: 'session refused' };
+  const failed = fakeChatApi({ chat: failure });
+  const errors: DaemonError[] = [];
+  assert.equal(await sendChatToPersona({
+    api: failed.api, projectId: 'project-1', message: 'hello', role: 'dev0',
+    personaExists: true, confirmCreate: async () => true,
+    onReply: () => {}, onError: (error) => errors.push(error),
+    onCreated: () => {}, onDelivered: () => { throw new Error('no delivery on failure'); },
+  }), false);
+  assert.deepEqual(errors, [failure]);
+
+  let delivered = 0;
+  const ok = fakeChatApi();
+  assert.equal(await sendChatToPersona({
+    api: ok.api, projectId: 'project-1', message: 'hello', role: 'dev0',
+    personaExists: true, confirmCreate: async () => true,
+    onReply: () => {}, onError: () => {}, onCreated: () => {},
+    onDelivered: () => { delivered++; },
+  }), true);
+  assert.equal(delivered, 1);
+});
+
 test('chat sends to an existing persona without asking to create or writing a persona', async () => {
   const fake = fakeChatApi();
   const replies: string[] = [];
@@ -547,6 +590,7 @@ test('chat sends to an existing persona without asking to create or writing a pe
     personaExists: true, sessionId: 'session-1',
     confirmCreate: async () => { throw new Error('an existing persona needs no dialog'); },
     onReply: (reply) => replies.push(reply.id), onError: () => {}, onCreated: () => {},
+    onDelivered: () => {},
   });
   assert.deepEqual(fake.created, []);
   assert.deepEqual(fake.chats, [{ message: 'hello', role: 'dev0', sessionId: 'session-1' }]);
@@ -564,6 +608,7 @@ test('a missing persona is created only on Yes; No cancels without writing or se
     onReply: (reply: { id: string }) => replies.push(reply.id),
     onError: (error: DaemonError) => errors.push(error),
     onCreated: () => { createdSnapshots++; },
+    onDelivered: () => {},
   };
 
   await sendChatToPersona({ ...input, confirmCreate: async () => false });
@@ -601,6 +646,7 @@ test('a project switch or unmount cancels a pending persona dialog and releases 
     onReply: (reply) => replies.push(reply.id),
     onError: (error) => errors.push(error),
     onCreated: () => { refreshed++; },
+    onDelivered: () => {},
   }).finally(() => { settled = true; });
 
   assert.ok(ref.current, 'the dialog confirmation is pending');
@@ -625,6 +671,7 @@ test('a failed persona create stops chat and reports the typed error', async () 
     api: fake.api, projectId: 'project-1', message: 'hello', role: 'researcher',
     personaExists: false, confirmCreate: async () => true,
     onReply: () => {}, onError: (error) => errors.push(error), onCreated: () => {},
+    onDelivered: () => {},
   });
   assert.deepEqual(errors, [failure]);
   assert.deepEqual(fake.chats, [], 'chat must not run when creation failed');
@@ -636,6 +683,7 @@ test('a failed persona create stops chat and reports the typed error', async () 
     api: chatFake.api, projectId: 'project-1', message: 'hello', role: 'dev0',
     personaExists: true, confirmCreate: async () => false,
     onReply: () => {}, onError: (error) => chatErrors.push(error), onCreated: () => {},
+    onDelivered: () => {},
   });
   assert.deepEqual(chatErrors, [chatFailure]);
 });

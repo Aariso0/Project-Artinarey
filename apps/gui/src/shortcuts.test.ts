@@ -158,7 +158,7 @@ test('a Chat focus request is one-shot so sidebar re-entry does not refocus', ()
 test('the Chat composer exposes the input used by the focus and send bindings', () => {
   const html = renderToStaticMarkup(createElement(ChatView, {
     replies: [], roles: ['senior-dev'], selectedRole: 'senior-dev',
-    onSelectRole: () => {}, onSend: () => {}, busy: false,
+    onSelectRole: () => {}, onSend: async () => true, busy: false,
   }));
   assert.ok(html.includes(`id="${CHAT_INPUT_ID}"`), 'the bound id belongs to the Chat message field');
   assert.match(html, /<form class="chat-composer"/);

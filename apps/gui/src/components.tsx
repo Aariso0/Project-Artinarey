@@ -323,7 +323,7 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
   roles: string[];
   selectedRole: string;
   onSelectRole: (role: string) => void;
-  onSend: (message: string, role: string) => void;
+  onSend: (message: string, role: string) => Promise<boolean>;
   busy: boolean;
   inputRef?: RefObject<HTMLInputElement | null>;
   focusSignal?: number;
@@ -334,11 +334,10 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
   useEffect(() => {
     takeChatFocus(focusSignal, () => inputRef?.current?.focus(), () => onFocusHandled?.());
   }, [focusSignal, inputRef, onFocusHandled]);
-  function submit() {
+  async function submit() {
     const message = draft.trim();
     if (!message || !selectedRole || busy) return;
-    onSend(message, selectedRole);
-    setDraft('');
+    if (await onSend(message, selectedRole)) setDraft('');
   }
   return (
     <Panel id="chat" title="Chat" meta={replies.length ? `${replies.length} replies` : undefined}>
@@ -354,7 +353,7 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
             </div>
           ))}
       </div>
-      <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+      <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <Select
           id="chat-persona"
           label="Persona"
@@ -375,7 +374,7 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
           onKeyDown={(event) => {
             if (isChatSendShortcut(event, event.currentTarget.id, modalOpen)) {
               event.preventDefault();
-              submit();
+              void submit();
             }
           }}
         />
