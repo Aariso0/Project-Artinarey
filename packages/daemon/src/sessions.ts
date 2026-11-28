@@ -199,6 +199,7 @@ export class SessionSupervisor {
         if (isProcessAlive(session.pid)) continue;
         endSession(file, session.id, 'failed');
         this.registry.sessions.end(session.id, new Date().toISOString());
+        this.settleChatTask(project.storeDir, project.id, session.chatTaskId);
       }
     }
   }
@@ -213,6 +214,7 @@ export class SessionSupervisor {
       // Only a registry-ended session is authoritative; no agent-exit guess here.
       if (summary.status === 'running' && ended.has(summary.id)) {
         endSession(file, summary.id, 'failed');
+        this.settleChatTask(this.storeOf(projectId), projectId, summary.chatTaskId);
         reconciled = true;
       }
     }
@@ -639,6 +641,7 @@ export class SessionSupervisor {
         const settled = persisted ?? {
           ...summary, status: 'stopped' as const, endedAt: new Date().toISOString(),
         };
+        this.settleChatTask(storeDir, caller.projectId, chatTaskId);
         // Only the success shape carries a session summary, so report the
         // persisted state there instead of inventing a spawn failure.
         return {

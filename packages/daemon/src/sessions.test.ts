@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createPersona, createTask, newId, openRegistry, readPersona, readTasks, readTodo,
+  claimShared, createPersona, createTask, newId, openRegistry, readPersona, readTasks, readTodo,
   resolveXdgPaths, uncoveredFiles, updateTask, writeMarker, writePersona, writeTodo,
   type Identity,
 } from '@artinarey/core';
@@ -787,6 +787,30 @@ function prepareChatPersona(s: ReturnType<typeof setup>, index = 0): void {
   updateTask(s.project.storeDir, `T-${index}`, { status: 'done' });
 }
 
+/** A Chat task whose whole-tree lease is live until its session settles. */
+function chatTaskWithLease(s: ReturnType<typeof setup>): string {
+  const taskId = newId();
+  createTask(s.project.storeDir, {
+    id: taskId, projectId: s.project.id, title: 'Chat with dev0', scope: ['**/*'],
+    assignee: 'dev0', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+    branch: null, createdAt: new Date().toISOString(),
+  });
+  claimShared(s.project.storeDir, taskId, ['**/*']);
+  return taskId;
+}
+
+function writeChatSummary(
+  s: ReturnType<typeof setup>, id: string, taskId: string, pid: number,
+): void {
+  const dir = join(s.paths.cacheRoot, s.project.id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'sessions.jsonl'), JSON.stringify({
+    id, projectId: s.project.id, worktreeId: s.worktreeIds[1], personaId: s.devs[0],
+    vendor: 'opencode', vendorSessionId: 'v-chat', pid, startedAt: 'now',
+    endedAt: null, status: 'running', logFile: '/tmp/chat', chatTaskId: taskId,
+  }) + '\n');
+}
+
 /** A Chat task plus another persona's pending work in its home worktree. */
 function chatTaskWithPendingWork(s: ReturnType<typeof setup>): { caller: Identity; taskId: string } {
   prepareChatPersona(s);
@@ -1170,6 +1194,65 @@ test('a failed resumed Chat launch settles its lease without a replacement appro
     assert.equal(resumed.spawn!.code, 'NOT_FOUND');
     assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
     assert.equal(resumed.spawn!.approvalId, undefined, 'no replacement approval owns the task');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('adoption settles the Chat task for a dead session', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    writeChatSummary(s, newId(), taskId, 99999999);
+    s.supervisor.adopt();
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('summary reconciliation settles the Chat task for an ended session', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    const id = s.registry.sessions.append({
+      projectId: s.project.id, worktreeId: s.worktreeIds[1]!, personaId: s.devs[0]!,
+      vendor: 'opencode', startedAt: 'now', createdBinding: false,
+    });
+    s.registry.sessions.end(id, new Date().toISOString());
+    writeChatSummary(s, id, taskId, process.pid);
+    const sessions = s.supervisor.sessions(s.project.id);
+    assert.equal(sessions.find((row) => row.id === id)?.status, 'failed');
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a Chat session already stopped after its first prompt settles the task', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const release = gatePrompt(s.adapter);
+    const launch = s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    await waitFor(() => s.registry.sessions.list(s.project.id).length === 1);
+    const id = s.registry.sessions.list(s.project.id)[0]!.id;
+    s.registry.sessions.end(id, new Date().toISOString());
+    release();
+
+    const result = await launch;
+    assert.equal(result.ok, true, result.ok ? '' : result.message);
+    if (!result.ok) return;
+    assert.notEqual(result.session.status, 'running');
+    const task = readTasks(s.project.storeDir).find((row) => row.title === 'Chat with dev0');
+    assert.ok(task);
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
+    const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${task!.id}"`));
   } finally {
     cleanup(s);
   }
