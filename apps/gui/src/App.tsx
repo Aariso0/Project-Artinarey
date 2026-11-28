@@ -534,6 +534,7 @@ export function AppView({
               )}
               {section === 'chat' && (
                 <ChatView
+                  key={projectId}
                   replies={replies}
                   roles={chatPersonaRoles(snapshots.personas)}
                   selectedRole={chatRole}

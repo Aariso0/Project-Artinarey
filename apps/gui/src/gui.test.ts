@@ -544,6 +544,13 @@ test('chatThread ignores inherited Object members as reply threads', () => {
   assert.match(chat, /Sent to the live session\./);
 });
 
+test('ChatView remounts per project so an unsent draft cannot cross projects', () => {
+  const source = readFileSync(join(here, 'App.tsx'), 'utf8');
+  const start = source.indexOf('<ChatView');
+  const element = source.slice(start, source.indexOf('/>', start));
+  assert.match(element, /key=\{projectId\}/);
+});
+
 test('the Chat composer clears its draft only after delivery succeeds without further edits', () => {
   const source = readFileSync(join(here, 'components.tsx'), 'utf8');
   assert.match(source, /if \(await onSend\(message, selectedRole\) && editGeneration\.current === generation\) setDraft\(''\);/);
