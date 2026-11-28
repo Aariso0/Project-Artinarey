@@ -6,8 +6,8 @@ import {
 import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  connectOpencodeAt, mergeOpencodeConfig, opencodeGlobalConfigPath, opencodeInstalled,
-  OPENCODE_TOOLS,
+  connectOpencodeAt, InvalidOpencodeConfigError, mergeOpencodeConfig, opencodeConfigIsCurrent,
+  opencodeGlobalConfigPath, opencodeInstalled, OPENCODE_TOOLS,
 } from './opencode.ts';
 
 function scratch(): string {
@@ -40,6 +40,47 @@ test('merge keeps unrelated config and replaces only Artinarey allow rules', () 
 
   const again = mergeOpencodeConfig(merged, ['/node', '/shim.mjs']);
   assert.deepEqual(again, merged, 'merge must be idempotent');
+});
+
+test('config freshness checks the target, not just the recorded version', () => {
+  const command = ['/node', '/shim.mjs'];
+  const merged = mergeOpencodeConfig({ theme: 'keep' }, command);
+  assert.equal(opencodeConfigIsCurrent(merged, command), true);
+  assert.equal(opencodeConfigIsCurrent(mergeOpencodeConfig(merged, command), command), true);
+
+  const lostServer = structuredClone(merged);
+  delete lostServer.mcp?.servers?.artinarey;
+  assert.equal(opencodeConfigIsCurrent(lostServer, command), false);
+
+  const replacedServer = structuredClone(merged);
+  replacedServer.mcp!.servers!.artinarey = { type: 'local', command: ['/other'], disabled: false };
+  assert.equal(opencodeConfigIsCurrent(replacedServer, command), false);
+
+  const lostRule = structuredClone(merged);
+  lostRule.permissions = lostRule.permissions?.filter(
+    (rule) => rule.action !== 'artinarey_check_in',
+  );
+  assert.equal(opencodeConfigIsCurrent(lostRule, command), false);
+
+  const deniedRule = structuredClone(merged);
+  deniedRule.permissions = deniedRule.permissions?.map((rule) =>
+    rule.action === 'artinarey_check_in' ? { ...rule, effect: 'deny' } : rule);
+  assert.equal(opencodeConfigIsCurrent(deniedRule, command), false);
+  assert.equal(opencodeConfigIsCurrent({}, command), false);
+});
+
+test('an unusable OpenCode config is a typed error and is never written over', (t) => {
+  const dir = scratch();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'opencode.json');
+  for (const invalid of ['{not json', '[]', 'null']) {
+    writeFileSync(file, invalid);
+    assert.throws(() => connectOpencodeAt(file, ['/node', '/shim.mjs']), (err: unknown) =>
+      err instanceof InvalidOpencodeConfigError
+      && err.code === 'invalid_config' && err.file === file
+      && err.message.includes(file));
+    assert.equal(readFileSync(file, 'utf8'), invalid, 'a broken config must stay untouched');
+  }
 });
 
 test('connectOpencodeAt writes an atomically replaced file', (t) => {

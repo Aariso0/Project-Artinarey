@@ -16,6 +16,45 @@ export type OpenCodeConfig = Record<string, unknown> & {
   permissions?: OpenCodePermission[];
 };
 
+/** A user config that cannot be parsed is reported, never repaired by writing. */
+export class InvalidOpencodeConfigError extends Error {
+  public readonly code: 'invalid_config' = 'invalid_config';
+
+  constructor(public readonly file: string) {
+    super(`invalid OpenCode config: ${file}`);
+    this.name = 'InvalidOpencodeConfigError';
+  }
+}
+
+/** A missing file is an empty config; an unusable file is a typed error. */
+export function readOpencodeConfig(file: string): OpenCodeConfig {
+  if (!existsSync(file)) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    throw new InvalidOpencodeConfigError(file);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new InvalidOpencodeConfigError(file);
+  }
+  return parsed as OpenCodeConfig;
+}
+
+/** The marker is only a cache: the target itself decides whether we can skip. */
+export function opencodeConfigIsCurrent(config: OpenCodeConfig, command: string[]): boolean {
+  const server = config.mcp?.servers?.artinarey;
+  if (!server || typeof server !== 'object' || Array.isArray(server)) return false;
+  const record = server as Record<string, unknown>;
+  if (record.type !== 'local' || record.disabled !== false) return false;
+  if (!Array.isArray(record.command) || record.command.length !== command.length) return false;
+  if (!record.command.every((part, index) => part === command[index])) return false;
+
+  const rules = Array.isArray(config.permissions) ? config.permissions : [];
+  return OPENCODE_TOOLS.every((tool) => rules.some((rule) => rule
+    && rule.action === `artinarey_${tool}` && rule.resource === '*' && rule.effect === 'allow'));
+}
+
 /** Merge without clobbering unrelated config; safe to call on every launch. */
 export function mergeOpencodeConfig(
   config: OpenCodeConfig,
@@ -47,10 +86,7 @@ export function connectOpencodeAt(file: string, command: string[]): OpenCodeConf
   // Global configs may hold credentials: never widen an existing file's mode,
   // and create new ones readable only by their owner.
   const mode = exists ? statSync(file).mode & 0o777 : 0o600;
-  const config: OpenCodeConfig = exists
-    ? JSON.parse(readFileSync(file, 'utf8')) as OpenCodeConfig
-    : {};
-  const merged = mergeOpencodeConfig(config, command);
+  const merged = mergeOpencodeConfig(readOpencodeConfig(file), command);
   atomicWrite(file, `${JSON.stringify(merged, null, 2)}\n`, mode);
   return merged;
 }
