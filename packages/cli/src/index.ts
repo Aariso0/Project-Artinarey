@@ -5,14 +5,16 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   adoptWorktree, branchChangedFiles, buildIndex, changedFiles, claimPersona,
-  createWorktree, findMarker,
+  createPersona, createWorktree, findMarker,
   listGitWorktrees, loadConfig, openRegistry, planWorktree, readPersona, readTasks,
   reconcileWorktrees, rehomePersona, releasePersona, removeWorktree, resolveIdentity, resolveRepo,
   resolveXdgPaths, roster, rollbackFailedClaim, saveConfig, uncoveredFiles,
   ArtinareyError, cloneProjectInto, connectOpencodeAt, InvalidOpencodeConfigError,
   opencodeGlobalConfigPath, registerProjectAt,
 } from '@artinarey/core';
-import { callDaemon, daemonStatus, startDaemon, stopDaemon } from '@artinarey/daemon';
+import {
+  callDaemon, daemonStatus, startDaemon, stopDaemon, validateNewPersonaRole,
+} from '@artinarey/daemon';
 
 const VENDOR_COMMANDS: Record<string, string> = { opencode: 'opencode' };
 const RUN_USAGE =
@@ -326,10 +328,13 @@ export async function main(
 
   if (command === 'persona') {
     const subcommand = args[0];
-    const usage = 'usage: artinarey persona list | rehome <persona> <worktree>';
-    if ((subcommand !== 'list' && subcommand !== 'rehome')
-        || (subcommand === 'rehome' && (args.length !== 3
-          || args[1]?.startsWith('--') || args[2]?.startsWith('--')))) {
+    const usage = 'usage: artinarey persona list | new <role> [name] | rehome <persona> <worktree>';
+    const invalidNew = subcommand === 'new'
+      && (!args[1] || args[1].startsWith('--') || args.length > 3 || args[2]?.startsWith('--'));
+    const invalidRehome = subcommand === 'rehome'
+      && (args.length !== 3 || args[1]?.startsWith('--') || args[2]?.startsWith('--'));
+    if ((subcommand !== 'list' && subcommand !== 'new' && subcommand !== 'rehome')
+        || invalidNew || invalidRehome) {
       console.error(usage);
       return 2;
     }
@@ -359,6 +364,15 @@ export async function main(
           return 0;
         }
 
+        if (subcommand === 'new') {
+          const role = args[1]!;
+          const name = args[2] ?? role;
+          validateNewPersonaRole(registry, project.id, role);
+          const id = createPersona(registry, project.storeDir, project.id, role, name);
+          console.log(`created ${id} (${role})`);
+          return 0;
+        }
+
         const persona = resolvePersona(registry, project.id, args[1] ?? '');
         const worktree = resolveWorktree(registry, args[2] ?? '');
         if (persona.error || worktree.error) {
@@ -384,7 +398,8 @@ export async function main(
         registry.close();
       }
     } catch (err) {
-      console.error(`persona ${subcommand} failed: ${(err as Error).message}`);
+      if (err instanceof ArtinareyError) console.error(`${err.code}: ${err.message}`);
+      else console.error(`persona ${subcommand} failed: ${(err as Error).message}`);
       return 1;
     }
   }

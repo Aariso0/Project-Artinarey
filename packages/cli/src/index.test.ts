@@ -5,13 +5,32 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { newId, openRegistry, sendMail, type XdgPaths } from '@artinarey/core';
+import {
+  newId, openRegistry, readPersona, resolveXdgPaths, sendMail, writeMarker, type XdgPaths,
+} from '@artinarey/core';
 import { main } from './index.ts';
 
 function capture(write: (s: string) => void) {
   const original = console.log;
   console.log = write;
   return () => { console.log = original; };
+}
+
+async function captureMain(
+  argv: string[], env: NodeJS.ProcessEnv, cwd: string,
+): Promise<{ code: number; out: string; err: string }> {
+  let out = '';
+  let err = '';
+  const originalLog = console.log;
+  const originalError = console.error;
+  console.log = (s: unknown) => { out += `${String(s)}\n`; };
+  console.error = (s: unknown) => { err += `${String(s)}\n`; };
+  try {
+    return { code: await main(argv, env, cwd), out, err };
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+  }
 }
 
 function tempEnv(): { env: NodeJS.ProcessEnv; paths: XdgPaths } {
@@ -203,4 +222,71 @@ test('a second daemon start is rejected with ALREADY_RUNNING', async () => {
     restore();
     console.error = originalError;
   }
+});
+
+test('artinarey persona new creates personas in the marked project', async () => {
+  const { env, paths } = tempEnv();
+  const markerDir = join(env.HOME!, 'project');
+  mkdirSync(markerDir, { recursive: true });
+  const registry = openRegistry(paths.registryFile);
+  const project = registry.projects.create({
+    name: 'Personas', repoCommonDir: join(markerDir, '.git'),
+    storeDir: join(paths.dataRoot, 'store'),
+  });
+  const worktreeId = newId();
+  registry.worktrees.upsert({ id: worktreeId, projectId: project.id, path: markerDir, branch: null });
+  writeMarker(markerDir, project.id, worktreeId);
+  registry.close();
+
+  const created = await captureMain(['persona', 'new', 'developer', 'Dev Two'], env, markerDir);
+  assert.equal(created.code, 0, created.err);
+  const id = created.out.match(/created (\S+)/)?.[1];
+  assert.ok(id);
+  assert.match(created.out, /created \S+ \(developer\)/);
+
+  const lead = await captureMain(['persona', 'new', 'senior-dev', 'Lead'], env, markerDir);
+  assert.equal(lead.code, 0, lead.err);
+  assert.match(lead.out, /\(senior-dev\)/);
+
+  const check = openRegistry(resolveXdgPaths(env).registryFile);
+  const personas = check.personas.list(project.id);
+  check.close();
+  assert.equal(personas.length, 2);
+  assert.deepEqual(personas.map((persona) => persona.role).sort(), ['developer', 'senior-dev']);
+  assert.equal(personas.find((persona) => persona.role === 'developer')?.id, id);
+  assert.equal(readPersona(project.storeDir, id!).name, 'Dev Two');
+});
+
+test('artinarey persona new rejects duplicate roles with a typed error', async () => {
+  const { env, paths } = tempEnv();
+  const markerDir = join(env.HOME!, 'project');
+  mkdirSync(markerDir, { recursive: true });
+  const registry = openRegistry(paths.registryFile);
+  const project = registry.projects.create({
+    name: 'Personas', repoCommonDir: join(markerDir, '.git'),
+    storeDir: join(paths.dataRoot, 'store'),
+  });
+  const worktreeId = newId();
+  registry.worktrees.upsert({ id: worktreeId, projectId: project.id, path: markerDir, branch: null });
+  writeMarker(markerDir, project.id, worktreeId);
+  registry.close();
+
+  assert.equal((await captureMain(['persona', 'new', 'developer'], env, markerDir)).code, 0);
+  assert.equal((await captureMain(['persona', 'new', 'senior-dev'], env, markerDir)).code, 0);
+
+  const duplicate = await captureMain(['persona', 'new', 'developer'], env, markerDir);
+  assert.equal(duplicate.code, 1);
+  assert.match(duplicate.err, /INVALID_INPUT: role developer already exists/);
+
+  const secondSenior = await captureMain(['persona', 'new', 'senior-dev'], env, markerDir);
+  assert.equal(secondSenior.code, 1);
+  assert.match(secondSenior.err, /INVALID_INPUT: one senior-dev persona is allowed/);
+
+  const usage = await captureMain(['persona', 'new'], env, markerDir);
+  assert.equal(usage.code, 2);
+  assert.match(usage.err, /new <role> \[name\]/);
+
+  const check = openRegistry(paths.registryFile);
+  assert.equal(check.personas.list(project.id).length, 2);
+  check.close();
 });
