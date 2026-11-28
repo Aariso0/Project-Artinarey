@@ -11,7 +11,8 @@ import {
   type Identity,
 } from '@artinarey/core';
 import {
-  SessionSupervisor, spawnNotifier, type Notifier, type SessionAdapter, type TimerApi,
+  readChatSettlementState, SessionSupervisor, spawnNotifier,
+  type Notifier, type SessionAdapter, type TimerApi,
 } from './sessions.ts';
 import { dispatchTool, type RpcContext } from './tools.ts';
 
@@ -1456,6 +1457,63 @@ test('a failed resumed Chat launch settles its lease without a replacement appro
     assert.equal(resumed.spawn!.code, 'NOT_FOUND');
     assert.equal(readTasks(s.project.storeDir).find((row) => row.id === task!.id)?.status, 'done');
     assert.equal(resumed.spawn!.approvalId, undefined, 'no replacement approval owns the task');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('terminal Chat retries read project state once per reconciliation pass', () => {
+  const s = setup(2);
+  try {
+    let reads = 0;
+    const supervisor = new SessionSupervisor({
+      registry: s.registry, paths: s.paths, adapter: s.adapter,
+      rolesDir: join(s.root, 'roles'), notifier: () => {}, timers: s.timers,
+      readChatState: (storeDir, summaryFile) => {
+        reads++;
+        return readChatSettlementState(storeDir, summaryFile);
+      },
+    });
+    const dir = join(s.paths.cacheRoot, s.project.id);
+    mkdirSync(dir, { recursive: true });
+    const rows = Array.from({ length: 20 }, (_, index) => JSON.stringify({
+      id: `terminal-${index}`, projectId: s.project.id, worktreeId: s.worktreeIds[1],
+      personaId: s.devs[0], vendor: 'opencode', vendorSessionId: `v-${index}`,
+      pid: process.pid, startedAt: 'now', endedAt: 'now', status: 'failed',
+      logFile: '/tmp/log', chatTaskId: `missing-${index}`,
+    }));
+    writeFileSync(join(dir, 'sessions.jsonl'), `${rows.join('\n')}\n`);
+
+    supervisor.sessions(s.project.id);
+    assert.equal(reads, 1, 'reconciliation reads each journal once, not once per terminal row');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('duplicate terminal rows settle a Chat lease once', () => {
+  const s = setup();
+  try {
+    const taskId = chatTaskWithLease(s);
+    const dir = join(s.paths.cacheRoot, s.project.id);
+    mkdirSync(dir, { recursive: true });
+    const rows = ['first', 'second'].map((name) => JSON.stringify({
+      id: name, projectId: s.project.id, worktreeId: s.worktreeIds[1],
+      personaId: s.devs[0], vendor: 'opencode', vendorSessionId: `v-${name}`,
+      pid: process.pid, startedAt: 'now', endedAt: 'now', status: 'failed',
+      logFile: '/tmp/log', chatTaskId: taskId,
+    }));
+    writeFileSync(join(dir, 'sessions.jsonl'), `${rows.join('\n')}\n`);
+
+    s.supervisor.sessions(s.project.id);
+    const tasks = readFileSync(join(s.project.storeDir, 'events', 'tasks.jsonl'), 'utf8')
+      .split('\n').filter((line) => line.includes(`"taskId":"${taskId}"`)
+        && line.includes('"status":"done"'));
+    assert.equal(tasks.length, 1);
+    const releases = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8')
+      .split('\n').filter((line) => line.includes('"type":"shared_release"')
+        && line.includes(taskId));
+    assert.equal(releases.length, 1);
   } finally {
     cleanup(s);
   }

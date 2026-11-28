@@ -8,7 +8,7 @@ import {
   readTodo, rehomePersona, releaseShared, resolveApproval, resolveIdentity, riskyReasons,
   rollbackFailedClaim, sessionLogFile, setAutoApprove, sharedOwners, updateTask, type Approval, type ApprovalKind,
   type ArtinareyErrorCode, type Identity,
-  type Registry, type SessionSummary, type XdgPaths,
+  type Registry, type SessionSummary, type Task, type XdgPaths,
 } from '@artinarey/core';
 
 /**
@@ -75,6 +75,8 @@ export type SupervisorOptions = {
   timers?: TimerApi;
   /** Test seam: the Chat lease claim is injected like the vendor adapter. */
   claimShared?: typeof claimShared;
+  /** Test seam: one project-state read per terminal reconciliation pass. */
+  readChatState?: typeof readChatSettlementState;
 };
 
 /** Test seam: the async error listener must exist before unref, or ENOENT kills the daemon. */
@@ -106,6 +108,26 @@ function fail(code: ArtinareyErrorCode, message: string, approvalId?: string): S
   return { ok: false, code, message, ...(approvalId ? { approvalId } : {}) };
 }
 
+/** One consistent view of the journals a Chat settlement pass needs. */
+export type ChatSettlementState = {
+  approvals: Approval[];
+  sessions: SessionSummary[];
+  tasks: Task[];
+  owners: Map<string, string>;
+};
+
+export function readChatSettlementState(
+  storeDir: string,
+  summaryFile: string,
+): ChatSettlementState {
+  return {
+    approvals: readApprovals(storeDir),
+    sessions: readSessions(summaryFile),
+    tasks: readTasks(storeDir),
+    owners: sharedOwners(storeDir),
+  };
+}
+
 function inside(root: string, target: string): boolean {
   return target === root || target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 }
@@ -119,6 +141,7 @@ export class SessionSupervisor {
   private readonly notify: Notifier;
   private readonly timers: TimerApi;
   private readonly claimShared: typeof claimShared;
+  private readonly readChatState: typeof readChatSettlementState;
   private readonly reminders = new Map<string, unknown[]>();
   /** In-flight launches reserve capacity and persona ownership before any await. */
   private readonly reservedByProject = new Map<string, number>();
@@ -138,6 +161,7 @@ export class SessionSupervisor {
     this.notify = options.notifier ?? defaultNotifier;
     this.timers = options.timers ?? defaultTimers;
     this.claimShared = options.claimShared ?? claimShared;
+    this.readChatState = options.readChatState ?? readChatSettlementState;
   }
 
   private storeOf(projectId: string): string {
@@ -165,24 +189,48 @@ export class SessionSupervisor {
     this.reservedPersonas.delete(personaId);
   }
 
-  /** A Chat lease stays open only while an approval or a live session still owns the task. */
   private settleChatTask(storeDir: string, projectId: string, taskId: string | undefined): void {
+    this.settleChatTaskFrom(storeDir, projectId, taskId);
+  }
+
+  /** A Chat lease stays open only while an approval or a live session still owns the task. */
+  private settleChatTaskFrom(
+    storeDir: string,
+    projectId: string,
+    taskId: string | undefined,
+    state?: ChatSettlementState,
+  ): void {
     if (!taskId || this.activeChatTasks.has(taskId)) return;
     try {
-      const ownedByApproval = readApprovals(storeDir).some((approval) => approval.status === 'pending'
+      const approvals = state?.approvals ?? readApprovals(storeDir);
+      const sessions = state?.sessions ?? readSessions(this.summaryFile(projectId));
+      const tasks = state?.tasks ?? readTasks(storeDir);
+      const ownedByApproval = approvals.some((approval) => approval.status === 'pending'
         && approval.payload?.task_id === taskId);
       if (ownedByApproval) return;
-      const live = readSessions(this.summaryFile(projectId))
-        .some((session) => session.status === 'running' && session.chatTaskId === taskId);
+      const live = sessions.some((session) => session.status === 'running'
+        && session.chatTaskId === taskId);
       if (live) return;
-      const task = readTasks(storeDir).find((row) => row.id === taskId);
+      const task = tasks.find((row) => row.id === taskId);
       if (!task) return;
       if (task.status !== 'done') {
+        // Read the lease journal only after the status update: an unavailable
+        // lease store must not prevent the task from being marked done.
         updateTask(storeDir, taskId, { status: 'done' });
-      } else if (![...sharedOwners(storeDir).values()].includes(taskId)) {
-        return;
+        if (state) {
+          const index = state.tasks.findIndex((row) => row.id === taskId);
+          if (index >= 0) state.tasks[index] = { ...task, status: 'done' };
+        }
+      } else {
+        const owners = state?.owners ?? sharedOwners(storeDir);
+        if (![...owners.values()].includes(taskId)) return;
       }
       releaseShared(storeDir, taskId);
+      if (state) {
+        for (const [file, owner] of state.owners) {
+          if (owner === taskId) state.owners.delete(file);
+        }
+      }
     } catch (err) {
       if (!this.chatSettlementRetries.has(taskId)) {
         this.chatSettlementRetries.add(taskId);
@@ -203,10 +251,13 @@ export class SessionSupervisor {
   /** Terminal rows are not adopted; retry any Chat lease they still own after a restart. */
   private retryTerminalChatTasks(projectId: string): void {
     const storeDir = this.storeOf(projectId);
-    for (const session of readSessions(this.summaryFile(projectId))) {
-      if (session.status !== 'running' && session.chatTaskId) {
-        this.settleChatTask(storeDir, projectId, session.chatTaskId);
-      }
+    const state = this.readChatState(storeDir, this.summaryFile(projectId));
+    const seen = new Set<string>();
+    for (const session of state.sessions) {
+      if (session.status === 'running' || !session.chatTaskId) continue;
+      if (seen.has(session.chatTaskId)) continue;
+      seen.add(session.chatTaskId);
+      this.settleChatTaskFrom(storeDir, projectId, session.chatTaskId, state);
     }
   }
 
