@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
-  atomicWrite, connectOpencodeAt, opencodeGlobalConfigPath, opencodeInstalled, resolveXdgPaths,
+  atomicWrite, connectOpencodeAt, opencodeConfigIsCurrent, opencodeGlobalConfigPath,
+  opencodeInstalled, readOpencodeConfig, resolveXdgPaths,
 } from '@artinarey/core';
 
 export type AutoConnectResult = {
@@ -12,6 +14,7 @@ export type AutoConnectResult = {
 };
 
 type Marker = { version: string; file: string; command: string[] };
+export type ReleaseBundle = { dir: string; version: string };
 
 function readMarker(file: string): Marker | undefined {
   try {
@@ -25,15 +28,31 @@ function readMarker(file: string): Marker | undefined {
   return undefined;
 }
 
+/** A manifest beside this module marks the bundled daemon, not a source checkout. */
+export function releaseBundle(moduleUrl: string = import.meta.url): ReleaseBundle | undefined {
+  const dir = dirname(fileURLToPath(moduleUrl));
+  const manifest = join(dir, 'manifest.json');
+  if (!existsSync(manifest)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { appVersion?: unknown };
+    if (typeof parsed.appVersion === 'string') return { dir, version: parsed.appVersion };
+  } catch {
+    // A broken manifest must not stop daemon startup.
+  }
+  return undefined;
+}
+
 /**
- * Release-only first-run hook. Writes the global OpenCode config once per app
- * version, never on a source checkout where the shim is not bundled.
+ * Re-merge on every bundled launch. The marker only caches a successful merge:
+ * the target config is checked before `already_current` is returned, so a lost
+ * or replaced server is restored on the next launch.
  */
 export function autoConnectOpencode(
   env: NodeJS.ProcessEnv,
   bundleDir: string,
   version: string,
   nodePath: string = process.execPath,
+  force = false,
 ): AutoConnectResult {
   if (!opencodeInstalled(env)) return { status: 'skipped', reason: 'opencode_absent' };
 
@@ -46,9 +65,16 @@ export function autoConnectOpencode(
   const command = [nodePath, shim];
   const markerFile = join(resolveXdgPaths(env).configDir, 'opencode-autoconnect.json');
   const marker = readMarker(markerFile);
-  if (marker?.version === version && marker.file === file
-    && JSON.stringify(marker.command) === JSON.stringify(command)) {
-    return { status: 'skipped', reason: 'already_current', file };
+  const markerCurrent = marker?.version === version && marker.file === file
+    && JSON.stringify(marker.command) === JSON.stringify(command);
+  if (!force && markerCurrent) {
+    let current = false;
+    try {
+      current = opencodeConfigIsCurrent(readOpencodeConfig(file), command);
+    } catch {
+      // An unreadable config is handled by the merge below, which never overwrites it.
+    }
+    if (current) return { status: 'skipped', reason: 'already_current', file };
   }
 
   try {
@@ -59,4 +85,13 @@ export function autoConnectOpencode(
   }
   atomicWrite(markerFile, `${JSON.stringify({ version, file, command }, null, 2)}\n`);
   return { status: 'connected', file };
+}
+
+/** The manual app action merges even when the marker is already current. */
+export function reconnectOpencode(
+  env: NodeJS.ProcessEnv,
+  bundle: ReleaseBundle,
+  nodePath: string = process.execPath,
+): AutoConnectResult {
+  return autoConnectOpencode(env, bundle.dir, bundle.version, nodePath, true);
 }
