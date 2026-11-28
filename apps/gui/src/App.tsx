@@ -134,6 +134,14 @@ export type PersonaChatSend = {
   onCreated: () => void;
 };
 
+export type PendingChatDecide = (create: boolean) => void;
+
+/** Resolve an abandoned persona dialog as No so its chat promise cannot hang. */
+export function cancelPendingChat(ref: { current: PendingChatDecide | null }): void {
+  ref.current?.(false);
+  ref.current = null;
+}
+
 /** A missing persona is created only after an explicit Yes; No never writes. */
 export async function sendChatToPersona(input: PersonaChatSend): Promise<void> {
   const { api, projectId, message, role, personaExists } = input;
@@ -230,7 +238,7 @@ type Section = 'workspace' | 'chat' | 'approvals' | 'storage';
 type TabValue = 'tasks' | 'sessions' | 'premerge' | 'audit';
 
 type Blocker = { project: string; worktree: string; persona: string; action: string };
-type PendingChat = { message: string; role: string; decide: (create: boolean) => void };
+type PendingChat = { message: string; role: string; decide: PendingChatDecide };
 
 function parseBlocker(error: DaemonError): Blocker | null {
   if (error.code !== 'WORKTREE_BLOCKED') return null;
@@ -270,6 +278,7 @@ export function AppView({
   const [adopt, setAdopt] = useState(false);
   const [chatRole, setChatRole] = useState('');
   const [pendingChat, setPendingChat] = useState<PendingChat | null>(null);
+  const pendingChatDecide = useRef<PendingChatDecide | null>(null);
   const [blocker, setBlocker] = useState<Blocker | null>(null);
   const [move, setMove] = useState<GuiMoveStatus | null>(null);
 
@@ -285,6 +294,7 @@ export function AppView({
     setReplies([]);
     setChatRole('');
     setPendingChat(null);
+    return () => cancelPendingChat(pendingChatDecide);
   }, [projectId]);
 
   useEffect(() => {
@@ -485,7 +495,12 @@ export function AppView({
                       personaExists: snapshots.personas.some((persona) => persona.role === role),
                       sessionId: snapshots.sessions.find((session) => session.status === 'running')?.id,
                       confirmCreate: () => new Promise<boolean>((resolve) => {
-                        setPendingChat({ message, role, decide: resolve });
+                        const decide: PendingChatDecide = (create) => {
+                          pendingChatDecide.current = null;
+                          resolve(create);
+                        };
+                        pendingChatDecide.current = decide;
+                        setPendingChat({ message, role, decide });
                       }),
                       onReply: (reply) => setReplies((current) => [...current, reply]),
                       onError: onActionError,

@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  App, AppView, chatPersonaRoles, createScopeGuard, initialScopeState, loadSnapshots,
-  mailRecipientOptions, reconnectMcp, reconnectNotice, refreshLoadedScope, scopeReducer,
-  scopedMailQuery, sendChatToPersona, typedError, type ScopeState, type Snapshots,
+  App, AppView, cancelPendingChat, chatPersonaRoles, createScopeGuard, initialScopeState,
+  loadSnapshots, mailRecipientOptions, reconnectMcp, reconnectNotice, refreshLoadedScope,
+  scopeReducer, scopedMailQuery, sendChatToPersona, typedError, type PendingChatDecide,
+  type ScopeState, type Snapshots,
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
 import {
@@ -526,6 +527,42 @@ test('a missing persona is created only on Yes; No cancels without writing or se
   assert.equal(createdSnapshots, 1, 'the snapshot refresh follows a successful create');
   assert.deepEqual(replies, ['reply-1']);
   assert.deepEqual(errors, []);
+});
+
+test('a project switch or unmount cancels a pending persona dialog and releases chat', async () => {
+  const fake = fakeChatApi();
+  const ref: { current: PendingChatDecide | null } = { current: null };
+  const replies: string[] = [];
+  const errors: DaemonError[] = [];
+  let settled = false;
+  let refreshed = 0;
+  const sending = sendChatToPersona({
+    api: fake.api, projectId: 'project-1', message: 'hello', role: 'researcher',
+    personaExists: false, sessionId: 'session-1',
+    confirmCreate: () => new Promise<boolean>((resolve) => {
+      const decide: PendingChatDecide = (create) => {
+        ref.current = null;
+        resolve(create);
+      };
+      ref.current = decide;
+    }),
+    onReply: (reply) => replies.push(reply.id),
+    onError: (error) => errors.push(error),
+    onCreated: () => { refreshed++; },
+  }).finally(() => { settled = true; });
+
+  assert.ok(ref.current, 'the dialog confirmation is pending');
+  cancelPendingChat(ref); // the cleanup AppView runs on project change and unmount
+  await sending;
+
+  assert.equal(settled, true, 'the caller finally block runs, so Send is not left busy');
+  assert.equal(ref.current, null);
+  assert.deepEqual(fake.created, [], 'No writes no persona');
+  assert.deepEqual(fake.chats, [], 'No sends no message');
+  assert.deepEqual(replies, []);
+  assert.deepEqual(errors, []);
+  assert.equal(refreshed, 0);
+  cancelPendingChat(ref); // a second cleanup is harmless
 });
 
 test('a failed persona create stops chat and reports the typed error', async () => {
