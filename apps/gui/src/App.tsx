@@ -130,7 +130,7 @@ export type ChatRepliesByRole = Record<string, GuiChatReply[]>;
 
 /** Each persona keeps its own thread; choosing a persona never mixes conversations. */
 export function chatThread(repliesByRole: ChatRepliesByRole, role: string): GuiChatReply[] {
-  return repliesByRole[role] ?? [];
+  return Object.hasOwn(repliesByRole, role) ? repliesByRole[role] : [];
 }
 
 export function appendChatReply(

@@ -527,6 +527,23 @@ test('Chat replies stay with the persona that received them', () => {
   assert.deepEqual(appendChatReply(byRole, 'researcher', second), { dev0: [first], researcher: [second] });
 });
 
+test('chatThread ignores inherited Object members as reply threads', () => {
+  for (const role of ['constructor', 'hasOwnProperty', 'toString']) {
+    assert.deepEqual(chatThread({}, role), [], `${role} is not a thread`);
+  }
+  const reply = {
+    id: 'r1', text: CHAT_SENT_TEXT, queued: false as const, copiedTo: null, sessionId: 's1',
+  };
+  const byRole = appendChatReply({}, 'constructor', reply);
+  assert.equal(Object.hasOwn(byRole, 'constructor'), true);
+  assert.deepEqual(chatThread(byRole, 'constructor'), [reply]);
+  const chat = renderView(createElement(ChatView, {
+    replies: chatThread(byRole, 'constructor'), roles: ['constructor'],
+    selectedRole: 'constructor', onSelectRole: () => {}, onSend: async () => true, busy: false,
+  }));
+  assert.match(chat, /Sent to the live session\./);
+});
+
 test('the Chat composer clears its draft only after delivery succeeds without further edits', () => {
   const source = readFileSync(join(here, 'components.tsx'), 'utf8');
   assert.match(source, /if \(await onSend\(message, selectedRole\) && editGeneration\.current === generation\) setDraft\(''\);/);
