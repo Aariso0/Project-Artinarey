@@ -24,8 +24,16 @@ export function readTodo(storeDir: string, personaId: string): string {
   return readFileSync(file, 'utf8').trim();
 }
 
+type AtomicFileWrite = (path: string, content: string, mode?: number) => void;
+
 /** Validate, replace atomically and audit an agent's live note. */
-export function writeTodo(storeDir: string, personaId: string, body: string, from: string): void {
+export function writeTodo(
+  storeDir: string,
+  personaId: string,
+  body: string,
+  from: string,
+  writeNote: AtomicFileWrite = atomicWrite,
+): void {
   if (!body || body.trim() === '') {
     throw new ArtinareyError('INVALID_INPUT', 'update_todo needs a non-empty body');
   }
@@ -39,20 +47,20 @@ export function writeTodo(storeDir: string, personaId: string, body: string, fro
   const text = body.trimEnd();
   const file = personaTodoFile(storeDir, personaId);
   const previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
-  atomicWrite(file, `${text}\n`);
   try {
+    writeNote(file, `${text}\n`);
     appendJournal(join(storeDir, 'events', 'audit.jsonl'), {
       type: 'todo_updated', persona_id: personaId, from, bytes: Buffer.byteLength(text, 'utf8'),
       created_at: new Date().toISOString(),
     });
   } catch (err) {
-    // The note is only visible once it is auditable. A failed audit restores the
-    // previous note (or removes a first note) before surfacing the original error.
+    // The note is only visible once it is auditable. A failed write (which may
+    // already have replaced the destination) or audit restores the previous note.
     try {
       if (previous === null) rmSync(file, { force: true });
-      else atomicWrite(file, previous);
+      else writeNote(file, previous);
     } catch {
-      // The audit error is the original failure; never mask it with rollback noise.
+      // The original error is the failure; never mask it with rollback noise.
     }
     throw err;
   }

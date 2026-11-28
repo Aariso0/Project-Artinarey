@@ -4,7 +4,7 @@ import {
   existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { newId } from './ids.ts';
 import { personaTodoFile, readTodo, writeTodo } from './persona-todo.ts';
 
@@ -48,6 +48,56 @@ test('a todo note refuses empty, oversized and secret-shaped bodies without writ
     assert.equal(existsSync(join(root, 'events', 'audit.jsonl')), false);
     writeTodo(root, 'persona-1', 'x'.repeat(8 * 1024), 'developer');
     assert.equal(readTodo(root, 'persona-1').length, 8 * 1024);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a todo write that fails after replacing the note restores the previous note', () => {
+  const root = temp();
+  try {
+    writeTodo(root, 'persona-1', 'Doing: the earlier note.', 'developer');
+    let calls = 0;
+    const failAfterWrite = (path: string, content: string, mode = 0o644) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content, { mode });
+      if (++calls === 1) {
+        throw Object.assign(new Error('directory sync failed'), { code: 'EACCES' });
+      }
+    };
+
+    assert.throws(
+      () => writeTodo(root, 'persona-1', 'Doing: a replacement.', 'developer', failAfterWrite),
+      /directory sync failed/,
+    );
+    assert.equal(readTodo(root, 'persona-1'), 'Doing: the earlier note.');
+    assert.equal(calls, 2, 'the previous note is written back');
+    const audit = readFileSync(join(root, 'events', 'audit.jsonl'), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.equal(audit.length, 1, 'the failed write leaves no audit event');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a first todo write that fails after replacing the note leaves no note', () => {
+  const root = temp();
+  try {
+    let calls = 0;
+    const failAfterWrite = (path: string, content: string, mode = 0o644) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content, { mode });
+      if (++calls === 1) {
+        throw Object.assign(new Error('directory sync failed'), { code: 'EACCES' });
+      }
+    };
+
+    assert.throws(
+      () => writeTodo(root, 'persona-1', 'Doing: the first note.', 'developer', failAfterWrite),
+      /directory sync failed/,
+    );
+    assert.equal(existsSync(personaTodoFile(root, 'persona-1')), false);
+    assert.equal(existsSync(join(root, 'events', 'audit.jsonl')), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
