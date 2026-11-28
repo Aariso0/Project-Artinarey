@@ -290,3 +290,41 @@ test('artinarey persona new rejects duplicate roles with a typed error', async (
   assert.equal(check.personas.list(project.id).length, 2);
   check.close();
 });
+
+test('artinarey persona new trims a padded role before the uniqueness checks', async () => {
+  const { env, paths } = tempEnv();
+  const markerDir = join(env.HOME!, 'project');
+  mkdirSync(markerDir, { recursive: true });
+  const registry = openRegistry(paths.registryFile);
+  const project = registry.projects.create({
+    name: 'Personas', repoCommonDir: join(markerDir, '.git'),
+    storeDir: join(paths.dataRoot, 'store'),
+  });
+  const worktreeId = newId();
+  registry.worktrees.upsert({ id: worktreeId, projectId: project.id, path: markerDir, branch: null });
+  writeMarker(markerDir, project.id, worktreeId);
+  registry.close();
+
+  const lead = await captureMain(['persona', 'new', '  senior-dev  '], env, markerDir);
+  assert.equal(lead.code, 0, lead.err);
+  assert.match(lead.out, /created \S+ \(senior-dev\)/);
+  const secondLead = await captureMain(['persona', 'new', ' senior-dev '], env, markerDir);
+  assert.equal(secondLead.code, 1);
+  assert.match(secondLead.err, /INVALID_INPUT: one senior-dev persona is allowed/);
+
+  const dev = await captureMain(['persona', 'new', ' developer ', 'Dev'], env, markerDir);
+  assert.equal(dev.code, 0, dev.err);
+  assert.match(dev.out, /created \S+ \(developer\)/);
+  const secondDev = await captureMain(['persona', 'new', ' developer ', 'Clone'], env, markerDir);
+  assert.equal(secondDev.code, 1);
+  assert.match(secondDev.err, /INVALID_INPUT: role developer already exists/);
+
+  const blank = await captureMain(['persona', 'new', '   '], env, markerDir);
+  assert.equal(blank.code, 1);
+  assert.match(blank.err, /INVALID_INPUT: persona creation needs a role/);
+
+  const check = openRegistry(paths.registryFile);
+  assert.deepEqual(check.personas.list(project.id).map((persona) => persona.role).sort(),
+    ['developer', 'senior-dev']);
+  check.close();
+});
