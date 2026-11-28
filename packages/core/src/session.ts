@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ArtinareyError } from './errors.ts';
 import { appendJournal, atomicWrite } from './store.ts';
 import type { Registry } from './registry.ts';
@@ -272,10 +273,23 @@ export function roleCardFile(rolesDir: string, role: string): string {
   return join(rolesDir, `${role}.md`);
 }
 
+/** The committed cards sit beside src/ in a checkout and beside daemon.mjs in a bundle. */
+export function defaultRoleCardFile(
+  role: string,
+  moduleUrl: string = import.meta.url,
+): string | undefined {
+  const moduleDir = dirname(fileURLToPath(moduleUrl));
+  return [
+    join(moduleDir, '..', 'roles', `${role}.md`),
+    join(moduleDir, 'roles', `${role}.md`),
+  ].find((file) => existsSync(file));
+}
+
+/** An existing override wins, even when it is empty; only a missing card falls back. */
 export function readRoleCard(rolesDir: string, role: string): string {
-  const file = roleCardFile(rolesDir, role);
-  if (!existsSync(file)) return '';
-  return readFileSync(file, 'utf8').trim();
+  const override = roleCardFile(rolesDir, role);
+  const file = existsSync(override) ? override : defaultRoleCardFile(role);
+  return file ? readFileSync(file, 'utf8').trim() : '';
 }
 
 export type FirstPromptInput = {
