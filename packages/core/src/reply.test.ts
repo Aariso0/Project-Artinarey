@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fail, ok } from './reply.ts';
+import {
+  CHAT_SENT_TEXT, chatStartedText, fail, isChatSessionStart, ok,
+} from './reply.ts';
 
 test('ok ends with unread and a single next action', () => {
   const reply = ok('You are dev-auth in worktree wt1.', 3, 'inbox');
@@ -35,6 +37,14 @@ test('MAIL_PARTIAL tells the agent not to resend an already committed mail', () 
   assert.equal(reply.isError, true);
   assert.match(reply.text, /do not resend/i);
   assert.match(reply.text, /next: /);
+});
+
+test('Chat reply text has fixed forms that classify a started session', () => {
+  assert.equal(CHAT_SENT_TEXT, 'Sent to the live session.');
+  assert.equal(chatStartedText('session-1'), 'Started session session-1.');
+  assert.equal(isChatSessionStart(chatStartedText('s1'), 's1'), true);
+  assert.equal(isChatSessionStart(CHAT_SENT_TEXT, 's1'), false);
+  assert.equal(isChatSessionStart('Started work but sent to the session.', 's1'), false);
 });
 
 test('every §18 error code has a distinct instruction', () => {

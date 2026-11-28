@@ -12,6 +12,7 @@ import {
   type ScopeState, type Snapshots,
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
+import { CHAT_SENT_TEXT, chatStartedText } from '../../../packages/core/src/reply.ts';
 import {
   ApprovalsView, AuditView, ChatView, canCreatePersona, newPersonaRoleOptions,
   PreMergeView, SessionsView, STANDARD_ROLES, StorageView, TasksView,
@@ -494,16 +495,20 @@ test('the chat selector lists current personas and the standard roles still miss
   assert.doesNotMatch(chat, /queued as mail|senior dev/i);
 });
 
-test('chat labels describe a session, never queued mail', () => {
+test('chat labels follow the shared reply form, never reply prose', () => {
   const chat = renderView(createElement(ChatView, {
     replies: [
-      { id: 'r1', text: 'Sent to the live session.', queued: false, copiedTo: null, sessionId: 's1' },
-      { id: 'r2', text: 'Started session s2.', queued: false, copiedTo: null, sessionId: 's2' },
+      { id: 'r1', text: CHAT_SENT_TEXT, queued: false, copiedTo: null, sessionId: 's1' },
+      { id: 'r2', text: chatStartedText('s2'), queued: false, copiedTo: null, sessionId: 's2' },
+      {
+        id: 'r3', text: 'Started work but sent to the session.', queued: false, copiedTo: null,
+        sessionId: 's3',
+      },
     ],
     roles: ['dev0'], selectedRole: 'dev0', onSelectRole: () => {}, onSend: () => {}, busy: false,
   }));
-  assert.match(chat, /sent to session/);
-  assert.match(chat, /started session/);
+  assert.equal(chat.match(/sent to session/g)?.length, 2);
+  assert.equal(chat.match(/started session/g)?.length, 1);
   assert.doesNotMatch(chat, /queued as mail|copied to/i);
 });
 

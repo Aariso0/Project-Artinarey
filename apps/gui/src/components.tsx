@@ -11,6 +11,7 @@ import {
   Button, Chip, EmptyState, IconButton, Modal, Select, TextField, Toggle,
 } from './ui.tsx';
 import { CHAT_INPUT_ID, isChatSendShortcut } from './shortcuts.ts';
+import { isChatSessionStart } from '../../../packages/core/src/reply.ts';
 
 export const STANDARD_ROLES = ['senior-dev', 'developer', 'researcher', 'tester'] as const;
 
@@ -345,7 +346,7 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
             <div className="chat-reply" key={reply.id}>
               <p>{reply.text}</p>
               <span className="chat-meta">
-                {reply.text.startsWith('Started') ? 'started session' : 'sent to session'}
+                {isChatSessionStart(reply.text, reply.sessionId) ? 'started session' : 'sent to session'}
               </span>
             </div>
           ))}

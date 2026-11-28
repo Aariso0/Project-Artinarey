@@ -6,9 +6,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  appendJournal, appendSession, buildIndex, createTask, loadConfig, newId, openRegistry,
-  readPersona, readSessions, resolveXdgPaths, serializeMail, sessionLogFile, writeMarker,
-  type SessionSummary,
+  appendJournal, appendSession, buildIndex, CHAT_SENT_TEXT, chatStartedText, createTask,
+  loadConfig, newId, openRegistry, readPersona, readSessions, resolveXdgPaths, serializeMail,
+  sessionLogFile, writeMarker, type SessionSummary,
 } from '@artinarey/core';
 import {
   handleGuiRequest, type GuiMail, type GuiPersona, type GuiProject, type GuiWorktree,
@@ -472,7 +472,7 @@ test('gui.chat delivers to the chosen persona\'s live session and writes no mail
   assert.equal(response.ok, true, response.ok ? '' : response.error.message);
   const reply = response.ok ? response.result as Record<string, unknown> : {};
   assert.deepEqual(Object.keys(reply).sort(), ['copiedTo', 'id', 'queued', 'sessionId', 'text']);
-  assert.equal(reply.text, 'Sent to the live session.');
+  assert.equal(reply.text, CHAT_SENT_TEXT);
   assert.equal(reply.queued, false);
   assert.equal(reply.copiedTo, null);
   assert.equal(reply.sessionId, liveId);
@@ -499,7 +499,7 @@ test('gui.chat starts a supervisor session with a typed reply and no mail fallba
   assert.equal(response.ok, true, response.ok ? '' : response.error.message);
   assert.deepEqual(response.ok ? response.result : null, {
     id: (response.ok ? response.result as { id: string } : null)?.id,
-    text: 'Started session session-fresh.', queued: false, copiedTo: null,
+    text: chatStartedText('session-fresh'), queued: false, copiedTo: null,
     sessionId: 'session-fresh',
   });
   assert.deepEqual(started, [[s.project.id, s.personaIds[1], 'Start the work.']]);
@@ -642,7 +642,7 @@ test('GUI actions validate input and keep user decisions on the daemon side', as
   assert.equal(chat.ok, true, chat.ok ? '' : chat.error.message);
   assert.deepEqual(chat.ok ? chat.result : null, {
     id: (chat.ok ? chat.result as { id: string } : null)?.id,
-    text: 'Started session session-fresh.', queued: false, copiedTo: null,
+    text: chatStartedText('session-fresh'), queued: false, copiedTo: null,
     sessionId: 'session-fresh',
   });
   assert.equal(readdirSync(join(s.project.storeDir, 'mail'), { recursive: true }).length, mailBefore,

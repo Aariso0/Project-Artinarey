@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
-  ArtinareyError, branchChangedFiles, changedFiles, createPersona, getAutoApprove,
-  listGitWorktrees, loadConfig, newId, queryMail, readApprovals, readSessions, readTasks,
+  ArtinareyError, branchChangedFiles, changedFiles, CHAT_SENT_TEXT, chatStartedText,
+  createPersona, getAutoApprove, listGitWorktrees, loadConfig, newId, queryMail, readApprovals,
+  readSessions, readTasks,
   rehomePersona, resolveRepo, saveConfig, sessionLogFile, setAutoApprove,
   adoptWorktree as coreAdoptWorktree, createWorktree as coreCreateWorktree, planWorktree,
   cloneProjectInto, registerProjectAt, uncoveredFiles, type Project, type Registry,
@@ -626,7 +627,7 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
             throw requestError('SESSION_SEND_FAILED', 'the live session could not accept the message');
           }
           return ok(request.id, {
-            id: newId(), text: 'Sent to the live session.', queued: false,
+            id: newId(), text: CHAT_SENT_TEXT, queued: false,
             copiedTo: null, sessionId: live.id,
           });
         }
@@ -634,7 +635,7 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const result = await ctx.supervisor.startForUser(project.id, persona.id, message);
         if (!result.ok) throw requestError(result.code, result.message);
         return ok(request.id, {
-          id: newId(), text: `Started session ${result.session.id}.`, queued: false,
+          id: newId(), text: chatStartedText(result.session.id), queued: false,
           copiedTo: null, sessionId: result.session.id,
         });
       }
