@@ -795,7 +795,7 @@ function chatTaskWithLease(s: ReturnType<typeof setup>): string {
     assignee: 'dev0', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
     branch: null, createdAt: new Date().toISOString(),
   });
-  claimShared(s.project.storeDir, taskId, ['**/*']);
+  claimShared(s.project.storeDir, taskId, ['package.json']);
   return taskId;
 }
 
@@ -1304,6 +1304,7 @@ test('a failed Chat settlement is retried after restart from its terminal summar
   try {
     const taskId = chatTaskWithLease(s);
     writeChatSummary(s, newId(), taskId, 99999999);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
     const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
     renameSync(tasksFile, `${tasksFile}.saved`);
     mkdirSync(tasksFile);
@@ -1317,6 +1318,7 @@ test('a failed Chat settlement is retried after restart from its terminal summar
     });
     restarted.adopt();
     assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
     const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
     assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
   } finally {
@@ -1354,6 +1356,7 @@ test('a failed reconciliation retries the Chat task after restart', () => {
     });
     s.registry.sessions.end(id, new Date().toISOString());
     writeChatSummary(s, id, taskId, process.pid);
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), taskId);
     const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
     renameSync(tasksFile, `${tasksFile}.saved`);
     mkdirSync(tasksFile);
@@ -1367,6 +1370,7 @@ test('a failed reconciliation retries the Chat task after restart', () => {
     });
     assert.equal(restarted.sessions(s.project.id).find((row) => row.id === id)?.status, 'failed');
     assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status, 'done');
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
     const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
     assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
   } finally {
