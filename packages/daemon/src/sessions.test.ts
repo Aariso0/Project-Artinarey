@@ -16,7 +16,7 @@ import { dispatchTool, type RpcContext } from './tools.ts';
 type ServeState = { pid: number; port: number; password: string; startedAt: string };
 
 type FakeAdapter = SessionAdapter & {
-  prompts: Array<{ sessionId: string; text: string }>;
+  prompts: Array<{ sessionId: string; text: string; id?: string }>;
   sessions: string[];
   interrupted: string[];
   failPrompt: boolean;
@@ -42,9 +42,9 @@ function fakeAdapter(): FakeAdapter {
       sessions.push(id);
       return id;
     },
-    async sendPrompt(_state, sessionId, text) {
+    async sendPrompt(_state, sessionId, text, id) {
       if (fake.failPrompt) throw new Error('prompt rejected');
-      prompts.push({ sessionId, text });
+      prompts.push({ sessionId, text, id });
     },
     async interrupt() {},
     async interruptSession(sessionId) {
@@ -823,6 +823,7 @@ test('a user Chat start reuses the supervisor with the todo and message in the f
     assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
 
     const prompt = s.adapter.prompts[0]!.text;
+    assert.match(s.adapter.prompts[0]!.id ?? '', /^msg_/, 'OpenCode prompt ids start with msg_');
     assert.ok(prompt.startsWith('You are Dev 0.\n\n## Persona todo\nDoing: the gate.'));
     assert.match(prompt, /## User message\nPlease finish the gate\./);
     assert.match(prompt, /## Task \S+: Chat with dev0/);

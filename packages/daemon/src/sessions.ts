@@ -588,7 +588,9 @@ export class SessionSupervisor {
         message: input.user_message,
       });
       appendFileSync(logFile, `> first prompt (session ${vendorSessionId})\n${prompt}\n`);
-      await this.adapter.sendPrompt(serve, vendorSessionId, prompt, `${sessionId}-first`);
+      // OpenCode requires message ids to start with `msg_`; a fresh id keeps
+      // this first prompt idempotent on retry without reusing a session id.
+      await this.adapter.sendPrompt(serve, vendorSessionId, prompt, `msg_${newId()}`);
       const persisted = this.sessions(caller.projectId).find((s) => s.id === sessionId);
       if (!persisted || persisted.status !== 'running') {
         releasePersona();
