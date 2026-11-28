@@ -787,6 +787,29 @@ function prepareChatPersona(s: ReturnType<typeof setup>, index = 0): void {
   updateTask(s.project.storeDir, `T-${index}`, { status: 'done' });
 }
 
+/** A Chat task plus another persona's pending work in its home worktree. */
+function chatTaskWithPendingWork(s: ReturnType<typeof setup>): { caller: Identity; taskId: string } {
+  prepareChatPersona(s);
+  const taskId = newId();
+  createTask(s.project.storeDir, {
+    id: taskId, projectId: s.project.id, title: 'Chat with dev0', scope: ['**/*'],
+    assignee: 'dev0', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+    branch: null, createdAt: new Date().toISOString(),
+  });
+  createTask(s.project.storeDir, {
+    id: newId(), projectId: s.project.id, title: 'Other persona work', scope: ['src/**'],
+    assignee: 'senior-dev', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+    branch: null, createdAt: new Date().toISOString(),
+  });
+  return {
+    taskId,
+    caller: {
+      projectId: s.project.id, worktreeId: s.worktreeIds[1]!, markerDir: s.root,
+      storeDir: s.project.storeDir, personaId: undefined, role: 'user',
+    },
+  };
+}
+
 test('a user Chat start reuses the supervisor with the todo and message in the first prompt', async () => {
   const s = setup(2);
   try {
@@ -889,6 +912,58 @@ test('a user Chat start over the cap stays a typed approval and resumes for the 
     assert.ok(approved.spawn, 'approval resumes the spawn');
     assert.equal(approved.spawn.ok, true, approved.spawn.ok ? '' : approved.spawn.message);
     assert.equal(s.adapter.prompts[0]?.text.includes('## User message\nhello'), true);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('rejecting a user-authorized pending_work approval releases the Chat lease', async () => {
+  const s = setup(2);
+  try {
+    const { caller, taskId } = chatTaskWithPendingWork(s);
+    const blocked = await s.supervisor.requestSession(caller, {
+      persona_id: s.devs[0]!, task_id: taskId, worktree_id: s.worktreeIds[1]!,
+      user_message: 'hello',
+    }, { userAuthorized: true });
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'NEEDS_CONFIRMATION');
+    assert.ok(blocked.approvalId);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+
+    const resolved = await s.supervisor.approve(blocked.approvalId!, 'rejected', 'user');
+    assert.equal(resolved.approval.status, 'rejected');
+    assert.equal(resolved.spawn, undefined);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+    assert.equal(s.adapter.sessions.length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('approving a user-authorized pending_work approval releases the Chat lease', async () => {
+  const s = setup(2);
+  try {
+    const { caller, taskId } = chatTaskWithPendingWork(s);
+    const blocked = await s.supervisor.requestSession(caller, {
+      persona_id: s.devs[0]!, task_id: taskId, worktree_id: s.worktreeIds[1]!,
+      user_message: 'hello',
+    }, { userAuthorized: true });
+    assert.equal(blocked.ok, false);
+    if (blocked.ok) return;
+    assert.equal(blocked.code, 'NEEDS_CONFIRMATION');
+    assert.ok(blocked.approvalId);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'in_progress');
+
+    const resolved = await s.supervisor.approve(blocked.approvalId!, 'approved', 'user');
+    assert.equal(resolved.approval.status, 'approved');
+    assert.equal(resolved.spawn, undefined);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === taskId)?.status, 'done');
+    const leaseJournal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
+    assert.match(leaseJournal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+    assert.equal(s.adapter.sessions.length, 0);
   } finally {
     cleanup(s);
   }

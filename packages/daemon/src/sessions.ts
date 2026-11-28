@@ -226,9 +226,10 @@ export class SessionSupervisor {
       const caller = this.callerFromPayload(resolved);
       result.spawn = await this.requestSession(caller, resolved.payload as unknown as SpawnRequest,
         { approved: true, userAuthorized: resolved.payload.user_authorized === true });
-    } else if (decision === 'rejected' && resolved.kind === 'spawn_cap'
-      && resolved.payload?.user_authorized === true && typeof resolved.payload.task_id === 'string') {
-      // Rejection means no session: drop the Chat lease instead of blocking the worktree.
+    } else if (resolved.payload?.user_authorized === true
+      && typeof resolved.payload.task_id === 'string') {
+      // No spawn was resumed: close the user's Chat task and release its lease.
+      // A conflict approval does not override the worktree or pending-work rule.
       const store = this.storeOf(approval.projectId);
       updateTask(store, resolved.payload.task_id, { status: 'done' });
       releaseShared(store, resolved.payload.task_id);
