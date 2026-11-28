@@ -142,7 +142,7 @@ Artinarey is the office that fixes that. Each agent gets a private desk, an inte
 
 ## The personas
 
-A persona is a durable identity with a mailbox, a journal, and a home worktree. Sessions come and go; personas remember. Create one in the window's Personas tab with **New persona**, or from the CLI with `artinarey persona new <role> [name]`. Chat offers to create a persona when you pick a role that does not have one yet.
+A persona is a durable identity with a mailbox, a journal, and a home worktree. Sessions come and go; personas remember. Create one in the window's Personas tab with **New persona**, or from the CLI with `artinarey persona new <role> [name]`. Chat offers to create a persona when you pick a role that does not have one yet. A newly created persona has no home worktree until its first Chat, which assigns a worktree that is unbound and free of another persona's pending work; you can change that home later.
 
 | Persona | What they do | What they can't do |
 |---|---|---|
@@ -165,7 +165,7 @@ New sessions are completely independent and keep running even when the senior de
 Every working agent gets its own worktree and branch under `.worktrees/`. Create and adopt worktrees in the CLI or the window; the window shows the current worktrees and which persona lives where.
 
 ### Home worktrees
-Start a persona somewhere other than where it last worked and you get a warning in the CLI. You can also change a persona's home worktree in the window.
+Start a persona somewhere other than where it last worked and you get a warning in the CLI. You can also change a persona's home worktree in the window. A persona created in Chat gets its home automatically on the first message.
 
 ### Path leases
 Each task owns its paths. Overlaps are rejected up front. A git hook and a pre-merge check flag edits outside the lease. Shared hot files are handed to one task at a time.
@@ -227,7 +227,7 @@ export ARTINAREY_MODEL_MODEL="your-model"
 export ARTINAREY_MODEL_KEY="your-key"   # omit when the endpoint needs no key
 ```
 
-Window Chat is separate from the adapter. Choose a persona in Chat: if it has a running OpenCode session, your message goes to that session; otherwise Artinarey starts a new session for that persona in its home worktree and includes the persona's current todo note in the first prompt. Chat never drops a message into a mailbox. These variables do not route Chat to the endpoint. `ARTINAREY_MODEL_KEY` stays in the adapter process and is not exposed to the `opencode serve` process it starts; the webview never receives it, and adapter status reports only whether a key is present.
+Window Chat is separate from the adapter. Choose a persona in Chat: if it has a running OpenCode session, your message goes to that session; otherwise Artinarey starts a new session for that persona in its home worktree and includes the persona's current todo note in the first prompt. A persona created in Chat gets its home worktree automatically on the first message, and its Chat task and lease are released when the session stops. Chat never drops a message into a mailbox. These variables do not route Chat to the endpoint. `ARTINAREY_MODEL_KEY` stays in the adapter process and is not exposed to the `opencode serve` process it starts; the webview never receives it, and adapter status reports only whether a key is present.
 
 Install dependencies from the Artinarey repository root:
 

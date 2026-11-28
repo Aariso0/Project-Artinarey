@@ -5,8 +5,8 @@ import {
   approvalFingerprint, appendSession, ArtinareyError, assertScopeAvailable, buildFirstPrompt,
   claimPersona, claimShared, createApproval, createTask, endSession, getAutoApprove, isProcessAlive,
   newId, pendingApproval, readApprovals, readPersona, readRoleCard, readSessions, readTasks,
-  readTodo, releaseShared, resolveApproval, resolveIdentity, riskyReasons, rollbackFailedClaim,
-  sessionLogFile, setAutoApprove, updateTask, type Approval, type ApprovalKind,
+  readTodo, rehomePersona, releaseShared, resolveApproval, resolveIdentity, riskyReasons,
+  rollbackFailedClaim, sessionLogFile, setAutoApprove, updateTask, type Approval, type ApprovalKind,
   type ArtinareyErrorCode, type Identity,
   type Registry, type SessionSummary, type XdgPaths,
 } from '@artinarey/core';
@@ -73,6 +73,8 @@ export type SupervisorOptions = {
   spawnCap?: number;
   notifier?: Notifier;
   timers?: TimerApi;
+  /** Test seam: the Chat lease claim is injected like the vendor adapter. */
+  claimShared?: typeof claimShared;
 };
 
 /** Test seam: the async error listener must exist before unref, or ENOENT kills the daemon. */
@@ -116,12 +118,15 @@ export class SessionSupervisor {
   private readonly spawnCap: number;
   private readonly notify: Notifier;
   private readonly timers: TimerApi;
+  private readonly claimShared: typeof claimShared;
   private readonly reminders = new Map<string, unknown[]>();
   /** In-flight launches reserve capacity and persona ownership before any await. */
   private readonly reservedByProject = new Map<string, number>();
   private readonly reservedPersonas = new Set<string>();
   /** Persona reservations kept after an unconfirmed vendor cleanup stay owned by the session. */
   private readonly heldBySession = new Map<string, string>();
+  /** Chat tasks whose vendor execution may still be live; settled after a confirmed stop. */
+  private readonly activeChatTasks = new Set<string>();
 
   constructor(options: SupervisorOptions) {
     this.registry = options.registry;
@@ -131,6 +136,7 @@ export class SessionSupervisor {
     this.spawnCap = options.spawnCap ?? 3;
     this.notify = options.notifier ?? defaultNotifier;
     this.timers = options.timers ?? defaultTimers;
+    this.claimShared = options.claimShared ?? claimShared;
   }
 
   private storeOf(projectId: string): string {
@@ -156,6 +162,21 @@ export class SessionSupervisor {
 
   private dropPersona(personaId: string): void {
     this.reservedPersonas.delete(personaId);
+  }
+
+  /** A Chat lease stays open only while an approval or a live session still owns the task. */
+  private settleChatTask(storeDir: string, projectId: string, taskId: string | undefined): void {
+    if (!taskId || this.activeChatTasks.has(taskId)) return;
+    const ownedByApproval = readApprovals(storeDir).some((approval) => approval.status === 'pending'
+      && approval.payload?.task_id === taskId);
+    if (ownedByApproval) return;
+    const live = readSessions(this.summaryFile(projectId))
+      .some((session) => session.status === 'running' && session.chatTaskId === taskId);
+    if (live) return;
+    const task = readTasks(storeDir).find((row) => row.id === taskId);
+    if (!task || task.status === 'done') return;
+    updateTask(storeDir, taskId, { status: 'done' });
+    releaseShared(storeDir, taskId);
   }
 
   private boundWorktree(personaId: string): { id: string; path: string } | undefined {
@@ -222,17 +243,25 @@ export class SessionSupervisor {
     for (const handle of this.reminders.get(id) ?? []) this.timers.clear(handle);
     this.reminders.delete(id);
     const result: { approval: Approval; spawn?: SpawnResult } = { approval: resolved };
+    const chatTaskId = resolved.payload?.user_authorized === true
+      && typeof resolved.payload.task_id === 'string' ? resolved.payload.task_id : undefined;
     if (decision === 'approved' && resolved.kind === 'spawn_cap' && resolved.payload) {
-      const caller = this.callerFromPayload(resolved);
-      result.spawn = await this.requestSession(caller, resolved.payload as unknown as SpawnRequest,
-        { approved: true, userAuthorized: resolved.payload.user_authorized === true });
-    } else if (resolved.payload?.user_authorized === true
-      && typeof resolved.payload.task_id === 'string') {
+      try {
+        const caller = this.callerFromPayload(resolved);
+        result.spawn = await this.requestSession(caller, resolved.payload as unknown as SpawnRequest,
+          { approved: true, userAuthorized: resolved.payload.user_authorized === true });
+      } catch (err) {
+        // A lost approving context cannot resume the launch; its Chat lease must not linger.
+        result.spawn = fail('STORE_OFFLINE',
+          `approval resume failed: ${(err as Error).message ?? String(err)}`);
+      }
+      if (chatTaskId && result.spawn.ok !== true && !result.spawn.approvalId) {
+        this.settleChatTask(this.storeOf(approval.projectId), approval.projectId, chatTaskId);
+      }
+    } else if (chatTaskId) {
       // No spawn was resumed: close the user's Chat task and release its lease.
       // A conflict approval does not override the worktree or pending-work rule.
-      const store = this.storeOf(approval.projectId);
-      updateTask(store, resolved.payload.task_id, { status: 'done' });
-      releaseShared(store, resolved.payload.task_id);
+      this.settleChatTask(this.storeOf(approval.projectId), approval.projectId, chatTaskId);
     }
     return result;
   }
@@ -380,9 +409,19 @@ export class SessionSupervisor {
     if (!persona || persona.projectId !== projectId) {
       return fail('NOT_FOUND', `unknown persona: ${personaId}`);
     }
-    const home = readPersona(storeDir, personaId).home_worktree_id;
-    if (!home) return fail('NOT_FOUND', `${persona.role} has no home worktree`);
-    const worktree = this.registry.worktrees.list(projectId).find((wt) => wt.id === home);
+    const worktrees = this.registry.worktrees.list(projectId);
+    let home = readPersona(storeDir, personaId).home_worktree_id;
+    if (!home) {
+      // A persona created in the window has no home yet. Give its first Chat a
+      // worktree that is both unbound and free of another persona's pending work.
+      const free = worktrees.find((wt) => !this.registry.bindings.forWorktree(wt.id)
+        && !readTasks(storeDir).some((task) => task.worktreeId === wt.id && task.status !== 'done'));
+      if (!free) return fail('NOT_FOUND', `no free worktree for ${persona.role}'s first Chat`);
+      const rehomed = rehomePersona(this.registry, storeDir, personaId, free.id);
+      if (!rehomed.ok) return fail(rehomed.code, rehomed.message);
+      home = free.id;
+    }
+    const worktree = worktrees.find((wt) => wt.id === home);
     if (!worktree) return fail('NOT_FOUND', 'the persona home worktree is not registered');
     // Chat is a user action: an occupied home worktree is a refusal, not a
     // pending approval for the user to grant to themselves.
@@ -405,8 +444,10 @@ export class SessionSupervisor {
         assignee: persona.role, status: 'in_progress', worktreeId: worktree.id,
         branch: worktree.branch, createdAt: new Date().toISOString(),
       });
-      claimShared(storeDir, taskId, scope);
+      this.claimShared(storeDir, taskId, scope);
     } catch (err) {
+      // A task created before a failed claim must not block every later Chat.
+      try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* keep the original error */ }
       const e = err as { code?: ArtinareyErrorCode; message?: string };
       return fail(e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
     }
@@ -415,9 +456,8 @@ export class SessionSupervisor {
       persona_id: personaId, task_id: taskId, worktree_id: worktree.id, user_message: message,
     }, { userAuthorized: true });
     if (!result.ok && !result.approvalId) {
-      // Nothing launched: release the lease so a later Chat can retry.
-      updateTask(storeDir, taskId, { status: 'done' });
-      releaseShared(storeDir, taskId);
+      // Nothing launched: settle unless an approval or a live vendor session owns the task.
+      this.settleChatTask(storeDir, projectId, taskId);
     }
     return result;
   }
@@ -437,6 +477,7 @@ export class SessionSupervisor {
     if (task.status === 'done' || task.scope.length === 0) {
       return fail('INVALID_INPUT', 'task has no active lease');
     }
+    const chatTaskId = options.userAuthorized ? input.task_id : undefined;
     const worktrees = this.registry.worktrees.list(caller.projectId);
     const worktree = (input.worktree_id
       ? worktrees.find((wt) => wt.id === input.worktree_id)
@@ -572,6 +613,7 @@ export class SessionSupervisor {
         endedAt: null,
         status: 'running',
         logFile,
+        ...(chatTaskId ? { chatTaskId } : {}),
       };
       vendorSessionId = await this.adapter.createSession(serve, worktree.path);
       summary.vendorSessionId = vendorSessionId;
@@ -635,6 +677,7 @@ export class SessionSupervisor {
         rollbackClaim();
         releaseCapacity();
         releasePersona();
+        if (chatTaskId) this.settleChatTask(storeDir, caller.projectId, chatTaskId);
       } else {
         try {
           if (summary && !summaryAppended) {
@@ -647,8 +690,17 @@ export class SessionSupervisor {
         const stopped = sessionId
           && readSessions(this.summaryFile(caller.projectId))
             .some((s) => s.id === sessionId && s.status === 'stopped');
-        if (stopped) releasePersona();
-        else if (sessionId) this.heldBySession.set(sessionId, persona.id);
+        if (stopped) {
+          releasePersona();
+          if (chatTaskId) {
+            this.activeChatTasks.delete(chatTaskId);
+            this.settleChatTask(storeDir, caller.projectId, chatTaskId);
+          }
+        } else if (sessionId) {
+          this.heldBySession.set(sessionId, persona.id);
+          // The vendor may still be running: keep the Chat lease until a confirmed stop.
+          if (chatTaskId) this.activeChatTasks.add(chatTaskId);
+        }
       }
       return fail('STORE_OFFLINE', `spawn failed: ${(err as Error).message ?? String(err)}`);
     }
@@ -679,6 +731,10 @@ export class SessionSupervisor {
     }
     endSession(this.summaryFile(session.projectId), id, 'stopped');
     this.registry.sessions.end(id, new Date().toISOString());
+    if (session.chatTaskId) {
+      this.activeChatTasks.delete(session.chatTaskId);
+      this.settleChatTask(this.storeOf(session.projectId), session.projectId, session.chatTaskId);
+    }
     const held = this.heldBySession.get(id);
     if (held) {
       this.dropPersona(held);

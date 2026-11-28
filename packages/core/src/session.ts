@@ -208,6 +208,8 @@ export type SessionSummary = {
   endedAt: string | null;
   status: SessionStatus;
   logFile: string;
+  /** User Chat task owned by this session; settled only after the session stops. */
+  chatTaskId?: string;
 };
 
 export function sessionLogFile(cacheRoot: string, projectId: string): string {
