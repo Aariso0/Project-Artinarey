@@ -36,6 +36,15 @@ test('sidecar bundle has a runnable node, daemon entry and loadable SQLite addon
   const shim = fs.readFileSync(path.join(out, manifest.shimEntry), 'utf8');
   assert.ok(shim.includes('serveStdio'), 'the MCP shim must ship with the release');
 
+  const sourceRoles = path.resolve(__dirname, '..', '..', 'packages', 'core', 'roles');
+  for (const role of ['senior-dev', 'developer', 'researcher', 'tester']) {
+    const file = `${role}.md`;
+    assert.equal(
+      fs.readFileSync(path.join(out, 'roles', file), 'utf8'),
+      fs.readFileSync(path.join(sourceRoles, file), 'utf8'),
+    );
+  }
+
   const node = path.join(out, manifest.nodeBinary);
   assert.ok(fs.existsSync(node));
   const sqlite = path.join(out, 'node_modules', 'better-sqlite3');
