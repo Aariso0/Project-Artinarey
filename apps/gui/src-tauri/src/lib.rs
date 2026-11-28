@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -429,6 +429,40 @@ pub fn build_request(
     Ok(request_bytes)
 }
 
+/// Performs one native RPC over a loopback socket. The write side stays open
+/// after the request: a Node HTTP server with the default `allowHalfOpen: false`
+/// drops the socket as soon as it sees the client's FIN, which can discard an
+/// asynchronous reply and surface as `BAD_RESPONSE`. `Connection: close` on the
+/// request is what tells the daemon to close after writing its response.
+pub fn daemon_call_at(token: &str, port: u16, method: &str, params: Value) -> Result<Value, GuiError> {
+    validate_gui_method(method)?;
+    let envelope = json!({ "id": "gui", "method": method, "params": params });
+    let body = serde_json::to_vec(&envelope)
+        .map_err(|error| GuiError::new("INVALID_REQUEST", error.to_string()))?;
+    let request = build_request(token, port, method, &body)?;
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .map_err(|_| GuiError::new("DAEMON_UNREACHABLE", "daemon is not reachable on loopback"))?;
+    let timeout = Some(Duration::from_secs(io_timeout_secs(method)));
+    stream
+        .set_read_timeout(timeout)
+        .and_then(|()| stream.set_write_timeout(timeout))
+        .map_err(|_| GuiError::new("DAEMON_UNREACHABLE", "daemon socket could not be configured"))?;
+
+    stream
+        .write_all(&request)
+        .map_err(|_| GuiError::new("DAEMON_UNREACHABLE", "daemon request could not be sent"))?;
+
+    let mut response = Vec::new();
+    let mut bounded = stream.take((MAX_BODY_BYTES + HEADER_BUDGET) as u64);
+    bounded
+        .read_to_end(&mut response)
+        .map_err(|_| GuiError::new("DAEMON_UNREACHABLE", "daemon response could not be read"))?;
+
+    let response_body = parse_http_response(&response)?;
+    parse_envelope(&response_body)
+}
+
 /// The blocking half of the native command. Connection settings and
 /// credentials are derived only from the local config directory, never from
 /// `method` or `params`. This runs on a blocking executor, never the window thread.
@@ -440,32 +474,7 @@ pub fn blocking_daemon_call(method: String, params: Value) -> Result<Value, GuiE
     let token = read_token(&dir)?;
     let port = read_port(&dir)?;
 
-    let envelope = json!({ "id": "gui", "method": method.clone(), "params": params });
-    let body = serde_json::to_vec(&envelope)
-        .map_err(|error| GuiError::new("INVALID_REQUEST", error.to_string()))?;
-    let request = build_request(&token, port, &method, &body)?;
-
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|_| GuiError::new("DAEMON_UNREACHABLE", "daemon is not reachable on loopback"))?;
-    let timeout = Some(Duration::from_secs(io_timeout_secs(&method)));
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|()| stream.set_write_timeout(timeout))
-        .map_err(|_| GuiError::new("DAEMON_UNREACHABLE", "daemon socket could not be configured"))?;
-
-    stream
-        .write_all(&request)
-        .map_err(|_| GuiError::new("DAEMON_UNREACHABLE", "daemon request could not be sent"))?;
-    let _ = stream.shutdown(Shutdown::Write);
-
-    let mut response = Vec::new();
-    let mut bounded = stream.take((MAX_BODY_BYTES + HEADER_BUDGET) as u64);
-    bounded
-        .read_to_end(&mut response)
-        .map_err(|_| GuiError::new("DAEMON_UNREACHABLE", "daemon response could not be read"))?;
-
-    let response_body = parse_http_response(&response)?;
-    parse_envelope(&response_body)
+    daemon_call_at(&token, port, &method, params)
 }
 
 /// Awaits the blocking socket work off the window thread; the typed error
@@ -552,5 +561,60 @@ mod sidecar_tests {
         fs::write(dir.join("daemon.json"), "not json").unwrap();
         assert!(!daemon_reachable(&dir));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn empty_daemon_response_keeps_the_typed_bad_response_error() {
+        let error = parse_http_response(&[]).unwrap_err();
+        assert_eq!(error.code, "BAD_RESPONSE");
+        assert_eq!(error.message, "daemon response has no header terminator");
+    }
+
+    #[test]
+    fn daemon_error_body_keeps_its_typed_code() {
+        let body = r#"{"ok":false,"error":{"code":"NOT_FOUND","message":"unknown persona: tester"}}"#;
+        let raw = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body,
+        );
+        let error = parse_http_response(raw.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+        assert_eq!(error.message, "unknown persona: tester");
+    }
+
+    #[test]
+    fn daemon_call_waits_for_a_delayed_http_reply() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while request.len() < 4 || !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0, "client closed the request before its headers");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            // Emulate a Node HTTP server with the default `allowHalfOpen: false`:
+            // a client that half-closes its write side is dropped before the
+            // asynchronous reply is written. A client that keeps the write side
+            // open makes this read time out, and the reply is sent.
+            stream.set_read_timeout(Some(Duration::from_millis(30))).unwrap();
+            if matches!(stream.read(&mut buffer), Ok(0)) {
+                return;
+            }
+            let body = r#"{"ok":true,"result":{"reply":"visible in the window"}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body,
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let result = daemon_call_at("test-token", port, "gui.chat", json!({}));
+        server.join().unwrap();
+        assert_eq!(result.unwrap()["reply"], "visible in the window");
     }
 }
