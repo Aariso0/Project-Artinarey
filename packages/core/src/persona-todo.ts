@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ArtinareyError } from './errors.ts';
 import { personaDir } from './persona-store.ts';
+import { containsSecretMaterial } from './secrets.ts';
 import { appendJournal, atomicWrite } from './store.ts';
 
 /**
@@ -11,13 +12,6 @@ import { appendJournal, atomicWrite } from './store.ts';
  */
 
 const BODY_LIMIT = 8 * 1024;
-
-// The same obvious-credential tripwire as durable mail, before anything is written.
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key)\s*=/i,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /^\s*[A-Z][A-Z0-9_]{2,}\s*=\s*\S+/m,
-];
 
 export function personaTodoFile(storeDir: string, personaId: string): string {
   return join(personaDir(storeDir, personaId), 'todo.md');
@@ -38,7 +32,7 @@ export function writeTodo(storeDir: string, personaId: string, body: string, fro
   if (Buffer.byteLength(body, 'utf8') > BODY_LIMIT) {
     throw new ArtinareyError('INVALID_INPUT', 'todo exceeds the 8 KB limit');
   }
-  if (SECRET_PATTERNS.some((pattern) => pattern.test(body))) {
+  if (containsSecretMaterial(body)) {
     throw new ArtinareyError('INVALID_INPUT',
       'todo appears to contain a secret; remove it and link to a secure location');
   }
