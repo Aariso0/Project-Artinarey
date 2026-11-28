@@ -493,7 +493,6 @@ export function AppView({
                       message,
                       role,
                       personaExists: snapshots.personas.some((persona) => persona.role === role),
-                      sessionId: snapshots.sessions.find((session) => session.status === 'running')?.id,
                       confirmCreate: () => new Promise<boolean>((resolve) => {
                         const decide: PendingChatDecide = (create) => {
                           pendingChatDecide.current = null;

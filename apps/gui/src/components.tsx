@@ -321,13 +321,12 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
     <Panel id="chat" title="Chat" meta={replies.length ? `${replies.length} replies` : undefined}>
       <div className="chat-thread" aria-live="polite">
         {replies.length === 0
-          ? <EmptyState title="Start a conversation" message="Messages go to a live session when one is running; otherwise they are queued as mail and copied to the senior dev." />
+          ? <EmptyState title="Start a conversation" message="Messages go to the selected persona's live session, or start a session when none is running." />
           : replies.map((reply) => (
             <div className="chat-reply" key={reply.id}>
               <p>{reply.text}</p>
               <span className="chat-meta">
-                {reply.queued ? 'queued as mail' : 'sent to session'}
-                {reply.copiedTo ? ` · copied to ${reply.copiedTo}` : ''}
+                {reply.text.startsWith('Started') ? 'started session' : 'sent to session'}
               </span>
             </div>
           ))}

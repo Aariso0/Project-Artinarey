@@ -250,7 +250,7 @@ test('createApi invokes only the daemon_call command for every feature', async (
   await api.adoptWorktree('project-1', '/tmp/wt');
   await api.setHomeWorktree('project-1', 'agent-1', 'worktree-1');
   await api.createPersona('project-1', 'developer', 'Dev Two');
-  await api.chat('project-1', 'hello');
+  await api.chat('project-1', 'hello', 'dev0');
   await api.storage();
   await api.setStorage('/tmp/new');
   await api.movePreflight('project-1', '/tmp/target');
@@ -283,6 +283,9 @@ test('createApi invokes only the daemon_call command for every feature', async (
   ]);
   assert.deepEqual(calls[10], {
     command: 'daemon_call', args: { method: 'gui.approve', params: { id: 'approval-1', decision: 'approved', by: 'user' } },
+  });
+  assert.deepEqual(calls[19], {
+    command: 'daemon_call', args: { method: 'gui.chat', params: { projectId: 'project-1', message: 'hello', role: 'dev0' } },
   });
   assert.deepEqual(calls[20], {
     command: 'daemon_call', args: { method: 'gui.storage', params: {} },
@@ -461,6 +464,20 @@ test('the chat selector lists current personas and the standard roles still miss
   assert.match(chat, /<option value="researcher">researcher<\/option>/);
   assert.doesNotMatch(chat, /value="senior-dev" selected=""/, 'senior-dev is not a hidden default');
   assert.match(chat, /disabled=""[^>]*><span>Send<\/span><\/button>/);
+  assert.doesNotMatch(chat, /queued as mail|senior dev/i);
+});
+
+test('chat labels describe a session, never queued mail', () => {
+  const chat = renderView(createElement(ChatView, {
+    replies: [
+      { id: 'r1', text: 'Sent to the live session.', queued: false, copiedTo: null, sessionId: 's1' },
+      { id: 'r2', text: 'Started session s2.', queued: false, copiedTo: null, sessionId: 's2' },
+    ],
+    roles: ['dev0'], selectedRole: 'dev0', onSelectRole: () => {}, onSend: () => {}, busy: false,
+  }));
+  assert.match(chat, /sent to session/);
+  assert.match(chat, /started session/);
+  assert.doesNotMatch(chat, /queued as mail|copied to/i);
 });
 
 type ChatTestApi = {
@@ -481,7 +498,10 @@ function fakeChatApi(failure?: { create?: DaemonError; chat?: DaemonError }): Ch
     chat: async (_projectId: string, message: string, role: string, sessionId?: string) => {
       chats.push({ message, role, sessionId });
       if (failure?.chat) throw failure.chat;
-      return { id: 'reply-1', text: 'Sent to the live session.', queued: false, copiedTo: null };
+      return {
+        id: 'reply-1', text: 'Sent to the live session.', queued: false,
+        copiedTo: null, sessionId: 'session-1',
+      };
     },
   } as unknown as GuiApi;
   return { api, created, chats };
