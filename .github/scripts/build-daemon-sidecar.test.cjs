@@ -5,6 +5,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const test = require('node:test');
 const { build, prebuildName } = require('./build-daemon-sidecar.cjs');
 
@@ -45,7 +46,30 @@ test('sidecar bundle has a runnable node, daemon entry and loadable SQLite addon
     );
   }
 
+  // The daemon resolves default cards from its own import.meta.url. Expose that
+  // bundled function in a temporary copy so the probe runs the shipped code.
   const node = path.join(out, manifest.nodeBinary);
+  const daemonFile = path.join(out, manifest.entry);
+  const daemonSource = fs.readFileSync(daemonFile, 'utf8');
+  assert.match(daemonSource, /function defaultRoleCardFile\(role\)[\s\S]*?import\.meta\.url/);
+  fs.writeFileSync(daemonFile, `${daemonSource}\nexport { readRoleCard as __probeRoleCard };\n`);
+  const probe = [
+    `const m = await import(${JSON.stringify(pathToFileURL(daemonFile).href)});`,
+    `process.stdout.write(m.__probeRoleCard(${JSON.stringify(path.join(out, 'no-roles'))}, 'developer'));`,
+    'process.exit(0);',
+  ].join('\n');
+  const resolved = spawnSync(node, ['--input-type=module', '-e', probe], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      XDG_CONFIG_HOME: path.join(out, 'config'),
+      XDG_DATA_HOME: path.join(out, 'data'),
+      ARTINAREY_AUTO_CONNECT_OPENCODE: '0',
+    },
+  });
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.equal(resolved.stdout, fs.readFileSync(path.join(out, 'roles', 'developer.md'), 'utf8').trim());
+
   assert.ok(fs.existsSync(node));
   const sqlite = path.join(out, 'node_modules', 'better-sqlite3');
   assert.ok(fs.existsSync(path.join(sqlite, 'lib', 'binding.js')));

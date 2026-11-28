@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
-  approvalFingerprint, appendSession, buildFirstPrompt, createApproval, defaultRoleCardFile,
+  approvalFingerprint, appendSession, buildFirstPrompt, createApproval,
   endSession, fileMode, getAutoApprove, isProcessAlive, pendingApproval, readApprovals,
   readRoleCard, readServeState, readSessions, resolveApproval, riskyReasons, serveStateFile,
   setAutoApprove, writeServeState, type SessionSummary,
@@ -178,24 +178,6 @@ test('committed role cards state each identity and its working rules', () => {
     assert.match(card, /check your inbox for new mail/i);
     assert.match(card, /`todo\.md`/);
     assert.match(card, /merges branches by hand/i);
-  }
-});
-
-test('default cards resolve from the source checkout and the bundled daemon layout', () => {
-  assert.equal(defaultRoleCardFile('developer'), join(committedRoles, 'developer.md'));
-  const root = temp();
-  try {
-    const bundleDir = join(root, 'daemon');
-    mkdirSync(join(bundleDir, 'roles'), { recursive: true });
-    writeFileSync(join(bundleDir, 'roles', 'developer.md'), 'Bundled developer card.\n');
-    const moduleUrl = pathToFileURL(join(bundleDir, 'daemon.mjs')).href;
-    assert.equal(
-      defaultRoleCardFile('developer', moduleUrl),
-      join(bundleDir, 'roles', 'developer.md'),
-    );
-    assert.equal(defaultRoleCardFile('missing', moduleUrl), undefined);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
   }
 });
 

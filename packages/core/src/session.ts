@@ -274,11 +274,8 @@ export function roleCardFile(rolesDir: string, role: string): string {
 }
 
 /** The committed cards sit beside src/ in a checkout and beside daemon.mjs in a bundle. */
-export function defaultRoleCardFile(
-  role: string,
-  moduleUrl: string = import.meta.url,
-): string | undefined {
-  const moduleDir = dirname(fileURLToPath(moduleUrl));
+function defaultRoleCardFile(role: string): string | undefined {
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
   return [
     join(moduleDir, '..', 'roles', `${role}.md`),
     join(moduleDir, 'roles', `${role}.md`),
