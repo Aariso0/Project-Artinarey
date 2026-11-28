@@ -112,6 +112,23 @@ export async function reconnectMcp(
   }
 }
 
+/** The New persona dialog needs the outcome before it can close or keep the form. */
+export async function createPersonaWithOutcome(
+  api: GuiApi,
+  projectId: string,
+  role: string,
+  name: string,
+  onSuccess: (role: string) => void,
+): Promise<DaemonError | null> {
+  try {
+    await api.createPersona(projectId, role, name || undefined);
+    onSuccess(role);
+    return null;
+  } catch (err) {
+    return typedError(err);
+  }
+}
+
 export function scopedMailQuery(projectId: string, recipient: string): MailQuery {
   return recipient === ALL_RECIPIENTS ? { projectId } : { projectId, recipient };
 }
@@ -637,9 +654,12 @@ export function AppView({
       <NewPersonaDialog
         open={newPersona}
         onOpenChange={setNewPersona}
-        onCreate={(role, name) => void run(
-          () => api.createPersona(projectId, role, name || undefined),
-          `Persona ${role} created.`,
+        onCreate={(role, name) => createPersonaWithOutcome(
+          api, projectId, role, name,
+          (created) => {
+            onNotice(`Persona ${created} created.`);
+            onRefresh();
+          },
         )}
       />
       {pendingChat && (

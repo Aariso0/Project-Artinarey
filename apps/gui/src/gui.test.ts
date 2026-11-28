@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   App, AppView, appendChatReply, cancelPendingChat, chatPersonaRoles, chatThread,
-  createScopeGuard, initialScopeState,
+  createPersonaWithOutcome, createScopeGuard, initialScopeState,
   loadSnapshots, mailRecipientOptions, reconnectMcp, reconnectNotice, refreshLoadedScope,
   scopeReducer, scopedMailQuery, sendChatToPersona, typedError, type PendingChatDecide,
   type ScopeState, type Snapshots,
@@ -604,6 +604,38 @@ test('sendChatToPersona reports delivery so a cancelled or failed send keeps the
     onDelivered: () => { delivered++; },
   }), true);
   assert.equal(delivered, 1);
+});
+
+test('createPersonaWithOutcome reports daemon rejection without calling onSuccess', async () => {
+  const failure: DaemonError = { code: 'INVALID_INPUT', message: 'role developer already exists' };
+  const failed = fakeChatApi({ create: failure });
+  let successes = 0;
+  assert.deepEqual(
+    await createPersonaWithOutcome(failed.api, 'project-1', 'developer', 'Dev Two', () => { successes++; }),
+    failure,
+  );
+  assert.equal(successes, 0);
+
+  const ok = fakeChatApi();
+  assert.equal(
+    await createPersonaWithOutcome(ok.api, 'project-1', 'developer', 'Dev Two', () => { successes++; }),
+    null,
+  );
+  assert.equal(successes, 1);
+  assert.deepEqual(ok.created, ['developer']);
+});
+
+test('the new persona dialog waits for creation and keeps the form open on rejection', () => {
+  const source = readFileSync(join(here, 'components.tsx'), 'utf8');
+  const dialog = source.slice(
+    source.indexOf('export function NewPersonaDialog'),
+    source.indexOf('export function PersonaMissingDialog'),
+  );
+  assert.match(dialog, /onCreate: \(role: string, name: string\) => Promise<DaemonError \| null>/);
+  assert.match(dialog, /const failure = await onCreate\(role, name\.trim\(\)\)/);
+  assert.match(dialog, /disabled=\{!canCreatePersona\(role\) \|\| busy\}/);
+  assert.match(dialog, /role="alert"/);
+  assert.doesNotMatch(dialog, /onCreate\(role, name\.trim\(\)\); close\(\)/);
 });
 
 test('chat sends to an existing persona without asking to create or writing a persona', async () => {

@@ -4,7 +4,7 @@ import {
   ListChecks, Warning,
 } from '@phosphor-icons/react';
 import type {
-  GuiApproval, GuiAudit, GuiChatReply, GuiLease, GuiMoveStatus, GuiPreMerge,
+  DaemonError, GuiApproval, GuiAudit, GuiChatReply, GuiLease, GuiMoveStatus, GuiPreMerge,
   GuiProject, GuiSession, GuiStorage, GuiTask, GuiWorktree,
 } from './api.ts';
 import {
@@ -537,14 +537,35 @@ export function NewWorktreeDialog({ open, onOpenChange, onCreate }: {
 export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (role: string, name: string) => void;
+  onCreate: (role: string, name: string) => Promise<DaemonError | null>;
 }) {
   const [role, setRole] = useState<string>('');
   const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<DaemonError | null>(null);
   function close() {
     setRole('');
     setName('');
+    setFailure(null);
+    setBusy(false);
     onOpenChange(false);
+  }
+  async function create() {
+    if (!canCreatePersona(role) || busy) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const failure = await onCreate(role, name.trim());
+      if (failure) setFailure(failure);
+      else close();
+    } catch (err) {
+      setFailure({
+        code: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusy(false);
+    }
   }
   return (
     <Modal
@@ -556,8 +577,8 @@ export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
         <Button onClick={close}>Cancel</Button>
         <Button
           variant="primary"
-          disabled={!canCreatePersona(role)}
-          onClick={() => { onCreate(role, name.trim()); close(); }}
+          disabled={!canCreatePersona(role) || busy}
+          onClick={() => void create()}
         >
           Create persona
         </Button>
@@ -568,16 +589,17 @@ export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
         label="Role"
         value={role}
         options={newPersonaRoleOptions()}
-        onChange={setRole}
+        onChange={(next) => { setRole(next); setFailure(null); }}
       />
       <TextField
         id="new-persona-name"
         label="Name"
         value={name}
-        onChange={setName}
+        onChange={(next) => { setName(next); setFailure(null); }}
         placeholder="Optional"
         hint="Leave empty to use the role as the name."
       />
+      {failure && <p role="alert">{failure.message}</p>}
     </Modal>
   );
 }
