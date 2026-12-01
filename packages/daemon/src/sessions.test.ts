@@ -14,6 +14,7 @@ import {
   readChatSettlementState, SessionSupervisor, spawnNotifier,
   type Notifier, type SessionAdapter, type TimerApi,
 } from './sessions.ts';
+import type { OpencodeMessage, OpencodeSessionStatus } from './opencode.ts';
 import { dispatchTool, type RpcContext } from './tools.ts';
 
 type ServeState = { pid: number; port: number; password: string; startedAt: string };
@@ -22,6 +23,8 @@ type FakeAdapter = SessionAdapter & {
   prompts: Array<{ sessionId: string; text: string; id?: string }>;
   sessions: string[];
   interrupted: string[];
+  messages: OpencodeMessage[];
+  status: OpencodeSessionStatus;
   failPrompt: boolean;
   failInterrupt: boolean;
 };
@@ -30,6 +33,7 @@ function fakeAdapter(): FakeAdapter {
   const prompts: Array<{ sessionId: string; text: string; id?: string }> = [];
   const sessions: string[] = [];
   const interrupted: string[] = [];
+  const messages: OpencodeMessage[] = [];
   const state: ServeState = {
     pid: process.pid, port: 41000, password: 'pw', startedAt: 'now',
   };
@@ -37,6 +41,8 @@ function fakeAdapter(): FakeAdapter {
     prompts,
     sessions,
     interrupted,
+    messages,
+    status: 'idle' as OpencodeSessionStatus,
     failPrompt: false,
     failInterrupt: false,
     async ensureServe() { return state; },
@@ -49,6 +55,8 @@ function fakeAdapter(): FakeAdapter {
       if (fake.failPrompt) throw new Error('prompt rejected');
       prompts.push({ sessionId, text, id });
     },
+    async readMessages() { return fake.messages; },
+    async readSessionStatus() { return fake.status; },
     async interrupt() {},
     async interruptSession(sessionId) {
       if (fake.failInterrupt) throw new Error('interrupt failed');
@@ -866,6 +874,78 @@ test('a user Chat start reuses the supervisor with the todo and message in the f
     assert.deepEqual(task!.scope, ['**/*']);
     assert.equal(task!.worktreeId, s.worktreeIds[1]);
     assert.deepEqual(uncoveredFiles([task!], ['package.json', 'src/nested/file.ts', 'docs/readme.md']), []);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('Chat reads the real vendor transcript for the persona latest session', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    const messages: OpencodeMessage[] = [
+      { id: 'msg_1', role: 'user', parts: [{ type: 'text', text: 'hello' }] },
+      { id: 'msg_2', role: 'assistant', parts: [{ type: 'text', text: 'real reply' }] },
+    ];
+    s.adapter.messages = messages;
+
+    assert.deepEqual(
+      await s.supervisor.readChatMessages(s.project.id, s.devs[0]!),
+      messages,
+    );
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('Chat reports thinking only while the vendor session is busy', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+
+    s.adapter.status = 'busy';
+    assert.deepEqual(await s.supervisor.readChatStatus(s.project.id, s.devs[0]!), {
+      sessionId: started.session.id, thinking: true,
+    });
+    s.adapter.status = 'idle';
+    assert.deepEqual(await s.supervisor.readChatStatus(s.project.id, s.devs[0]!), {
+      sessionId: started.session.id, thinking: false,
+    });
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a restarted Chat stops a busy session only after confirmation and keeps its worktree', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const first = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : `${first.code}: ${first.message}`);
+    if (!first.ok) return;
+    const worktreeId = first.session.worktreeId;
+    const oldVendor = first.session.vendorSessionId;
+    s.adapter.status = 'busy';
+
+    const refused = await s.supervisor.restartForUser(
+      s.project.id, s.devs[0]!, 'continue', worktreeId, false,
+    );
+    assert.equal(refused.ok, false);
+    assert.equal(refused.ok ? '' : refused.code, 'NEEDS_CONFIRMATION');
+    assert.deepEqual(s.adapter.interrupted, []);
+
+    const restarted = await s.supervisor.restartForUser(
+      s.project.id, s.devs[0]!, 'continue as dev0', worktreeId, true,
+    );
+    assert.equal(restarted.ok, true, restarted.ok ? '' : `${restarted.code}: ${restarted.message}`);
+    assert.deepEqual(s.adapter.interrupted, [oldVendor]);
+    assert.equal(restarted.ok ? restarted.session.worktreeId : '', worktreeId);
+    assert.match(s.adapter.prompts[1]!.text, /## User message\ncontinue as dev0/);
   } finally {
     cleanup(s);
   }

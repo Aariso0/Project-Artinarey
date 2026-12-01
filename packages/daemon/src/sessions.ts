@@ -11,6 +11,7 @@ import {
   type ArtinareyErrorCode, type Identity,
   type Registry, type SessionSummary, type Task, type XdgPaths,
 } from '@artinarey/core';
+import type { OpencodeMessage, OpencodeSessionStatus } from './opencode.ts';
 
 /**
  * The daemon is the only component that launches processes. The senior dev
@@ -34,6 +35,8 @@ export type SpawnResult =
   | { ok: true; session: SessionSummary; vendorSessionId: string; message: string }
   | { ok: false; code: ArtinareyErrorCode; approvalId?: string; message: string; pending?: true };
 
+export type ChatStatus = { sessionId: string | null; thinking: boolean };
+
 export type PermissionRequest = {
   projectId: string;
   worktreeId: string;
@@ -56,6 +59,8 @@ export type SessionAdapter = {
   ensureServe(): Promise<ServeState>;
   createSession(state: ServeState, directory: string): Promise<string>;
   sendPrompt(state: ServeState, sessionId: string, text: string, id?: string): Promise<void>;
+  readMessages(state: ServeState, sessionId: string): Promise<OpencodeMessage[]>;
+  readSessionStatus(state: ServeState, sessionId: string): Promise<OpencodeSessionStatus>;
   interrupt(state: ServeState, sessionId: string): Promise<void>;
   interruptSession(sessionId: string): Promise<void>;
 };
@@ -580,17 +585,51 @@ export class SessionSupervisor {
       `Only the user may approve this session (approval ${approval.id}): ${summary}`, approval.id);
   }
 
+  private latestChatSession(projectId: string, personaId: string): SessionSummary | undefined {
+    return this.sessions(projectId)
+      .filter((session) => session.personaId === personaId && session.status === 'running')
+      .at(-1);
+  }
+
+  async readChatMessages(projectId: string, personaId: string): Promise<OpencodeMessage[]> {
+    const session = this.latestChatSession(projectId, personaId);
+    if (!session?.vendorSessionId) return [];
+    const state = await this.adapter.ensureServe();
+    return this.adapter.readMessages(state, session.vendorSessionId);
+  }
+
+  async readChatStatus(projectId: string, personaId: string): Promise<ChatStatus> {
+    const session = this.latestChatSession(projectId, personaId);
+    if (!session) return { sessionId: null, thinking: false };
+    if (!session.vendorSessionId) return { sessionId: session.id, thinking: false };
+    const state = await this.adapter.ensureServe();
+    const vendorStatus = await this.adapter.readSessionStatus(state, session.vendorSessionId);
+    return { sessionId: session.id, thinking: vendorStatus === 'busy' || vendorStatus === 'retry' };
+  }
+
   /**
    * User-authorized Chat entry: launch the persona in its home worktree through
    * the same spawn path, with a worktree-wide lease carrying the user's message.
    */
-  async startForUser(projectId: string, personaId: string, message: string): Promise<SpawnResult> {
+  async startForUser(
+    projectId: string,
+    personaId: string,
+    message: string,
+    preferredWorktreeId?: string,
+  ): Promise<SpawnResult> {
     const storeDir = this.storeOf(projectId);
     const persona = this.registry.personas.get(personaId);
     if (!persona || persona.projectId !== projectId) {
       return fail('NOT_FOUND', `unknown persona: ${personaId}`);
     }
     const worktrees = this.registry.worktrees.list(projectId);
+    if (preferredWorktreeId) {
+      if (!worktrees.some((wt) => wt.id === preferredWorktreeId)) {
+        return fail('NOT_FOUND', `unknown worktree: ${preferredWorktreeId}`);
+      }
+      const rehomed = rehomePersona(this.registry, storeDir, personaId, preferredWorktreeId);
+      if (!rehomed.ok) return fail(rehomed.code, rehomed.message);
+    }
     let home = readPersona(storeDir, personaId).home_worktree_id;
     if (!home) {
       // A persona created in the window has no home yet. Give its first Chat a
@@ -652,6 +691,35 @@ export class SessionSupervisor {
       this.settleChatTask(storeDir, projectId, taskId);
     }
     return result;
+  }
+
+  async restartForUser(
+    projectId: string,
+    personaId: string,
+    message: string,
+    worktreeId: string | null,
+    confirmed: boolean,
+  ): Promise<SpawnResult> {
+    const session = this.latestChatSession(projectId, personaId);
+    if (!session) return this.startForUser(projectId, personaId, message, worktreeId ?? undefined);
+    if (worktreeId && worktreeId !== session.worktreeId) {
+      return fail('INVALID_INPUT', 'restart must use the latest session worktree');
+    }
+    let status: OpencodeSessionStatus = 'idle';
+    if (session.vendorSessionId) {
+      try {
+        const state = await this.adapter.ensureServe();
+        status = await this.adapter.readSessionStatus(state, session.vendorSessionId);
+      } catch {
+        status = 'idle';
+      }
+    }
+    if ((status === 'busy' || status === 'retry') && !confirmed) {
+      return fail('NEEDS_CONFIRMATION', `session ${session.id} is ${status}; confirm restart`);
+    }
+    const stopped = await this.stopSession(session.id);
+    if (!stopped) return fail('STORE_OFFLINE', `could not stop session ${session.id}`);
+    return this.startForUser(projectId, personaId, message, session.worktreeId);
   }
 
   async requestSession(
