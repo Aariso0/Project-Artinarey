@@ -662,6 +662,81 @@ test('gui.chat refuses a failed live send instead of queuing mail', async (t) =>
   assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
 });
 
+test('gui.chatThread reads the real transcript and thinking state for one persona', async (t) => {
+  const s = setup();
+  track(t, s);
+  const messages = [
+    {
+      id: 'msg_1', role: 'user', time: { created: 1000 },
+      parts: [{ type: 'text', text: 'hello' }],
+    },
+    {
+      id: 'msg_2', role: 'assistant', time: { created: 2000, completed: 2500 },
+      parts: [{ type: 'reasoning', text: 'thinking' }, { type: 'text', text: 'real reply' }],
+    },
+  ];
+  let readPersonaId = '';
+  const supervisor = supervisorCtx(s, {
+    readChatMessages: async (projectId: string, personaId: string) => {
+      assert.equal(projectId, s.project.id);
+      readPersonaId = personaId;
+      return messages;
+    },
+    readChatStatus: async () => ({ sessionId: 'session-live', thinking: true }),
+  });
+
+  const response = await handleGuiRequest({
+    id: 'thread', method: 'gui.chatThread',
+    params: { projectId: s.project.id, role: 'dev0' },
+  }, supervisor);
+  assert.equal(response.ok, true, response.ok ? '' : response.error.message);
+  assert.deepEqual(response.ok ? response.result : null, {
+    sessionId: 'session-live',
+    thinking: true,
+    messages: [
+      { id: 'msg_1', role: 'user', text: 'hello', time: 1000 },
+      { id: 'msg_2', role: 'assistant', text: 'real reply', time: 2000 },
+    ],
+  });
+  assert.equal(readPersonaId, s.personaIds[1]);
+});
+
+test('gui.chatNewSession restarts the same persona in its worktree after confirmation', async (t) => {
+  const s = setup();
+  track(t, s);
+  const calls: unknown[][] = [];
+  const supervisor = supervisorCtx(s, {
+    restartForUser: async (...args: unknown[]) => {
+      calls.push(args);
+      return { ok: true, session: { id: 'session-new' } };
+    },
+  });
+
+  const response = await handleGuiRequest({
+    id: 'new', method: 'gui.chatNewSession',
+    params: { projectId: s.project.id, role: 'dev0', confirm: true },
+  }, supervisor);
+  assert.equal(response.ok, true, response.ok ? '' : response.error.message);
+  assert.equal((response.ok ? response.result as { sessionId?: string } : {}).sessionId, 'session-new');
+  assert.deepEqual(calls, [[
+    s.project.id, s.personaIds[1],
+    'You are dev0. Continue from the last thing you were doing in this worktree, then ask the user for further instructions.',
+    null, true,
+  ]]);
+
+  const refused = supervisorCtx(s, {
+    restartForUser: async () => ({
+      ok: false, code: 'NEEDS_CONFIRMATION', message: 'session is busy',
+    }),
+  });
+  const busy = await handleGuiRequest({
+    id: 'busy', method: 'gui.chatNewSession',
+    params: { projectId: s.project.id, role: 'dev0', confirm: false },
+  }, refused);
+  assert.equal(busy.ok, false);
+  if (!busy.ok) assert.equal(busy.error.code, 'NEEDS_CONFIRMATION');
+});
+
 test('the full GUI surface returns typed read-only snapshots with no bodies or secrets', async (t) => {
   const s = setupAcceptance(t);
   seedTask(s);

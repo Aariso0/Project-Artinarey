@@ -16,6 +16,7 @@ import {
 } from './move.ts';
 import { releaseBundle, reconnectOpencode, type AutoConnectResult } from './opencode-autoconnect.ts';
 import type { RpcRequest, RpcResponse } from './server.ts';
+import type { OpencodeMessage } from './opencode.ts';
 import type { SessionSupervisor } from './sessions.ts';
 import type { RpcContext } from './tools.ts';
 
@@ -118,6 +119,19 @@ export type GuiChatReply = {
   approvalId?: string;
 };
 
+export type GuiChatMessage = {
+  id: string;
+  role: string;
+  text: string;
+  time: number | null;
+};
+
+export type GuiChatThread = {
+  sessionId: string | null;
+  thinking: boolean;
+  messages: GuiChatMessage[];
+};
+
 /** A skipped connection is a normal reply, not an RPC error. */
 export type GuiReconnectResult = AutoConnectResult;
 
@@ -152,6 +166,21 @@ function str(value: unknown): string | undefined {
 
 function bool(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
+}
+
+function chatMessageRows(messages: OpencodeMessage[]): GuiChatMessage[] {
+  return messages.flatMap((message) => {
+    if (message.role !== 'user' && message.role !== 'assistant') return [];
+    const text = (message.parts ?? [])
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text ?? '')
+      .join('')
+      .trim();
+    if (!text) return [];
+    return [{
+      id: message.id, role: message.role, text, time: message.time?.created ?? null,
+    }];
+  });
 }
 
 function paramsOf(request: RpcRequest): Record<string, unknown> {
@@ -670,6 +699,56 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         }
 
         const result = await ctx.supervisor.startForUser(project.id, persona.id, message);
+        if (!result.ok) {
+          if (result.pending && result.approvalId) {
+            return ok(request.id, {
+              id: newId(), text: chatAwaitingApprovalText(result.approvalId), queued: false,
+              copiedTo: null, sessionId: '', approvalId: result.approvalId,
+            });
+          }
+          throw requestError(result.code, result.message);
+        }
+        return ok(request.id, {
+          id: newId(), text: chatStartedText(result.session.id), queued: false,
+          copiedTo: null, sessionId: result.session.id,
+        });
+      }
+      case 'gui.chatThread': {
+        const project = knownProject(ctx, params.projectId);
+        const role = str(params.role)?.trim();
+        if (!role) throw new ArtinareyError('INVALID_INPUT', 'chatThread needs a persona role');
+        const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
+        if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+        if (!ctx.supervisor) {
+          throw new ArtinareyError('STORE_OFFLINE', 'session supervisor is unavailable');
+        }
+        const [messages, status] = await Promise.all([
+          ctx.supervisor.readChatMessages(project.id, persona.id),
+          ctx.supervisor.readChatStatus(project.id, persona.id),
+        ]);
+        const thread: GuiChatThread = {
+          sessionId: status.sessionId,
+          thinking: status.thinking,
+          messages: chatMessageRows(messages),
+        };
+        return ok(request.id, thread);
+      }
+      case 'gui.chatNewSession': {
+        const project = knownProject(ctx, params.projectId);
+        const role = str(params.role)?.trim();
+        if (!role) throw new ArtinareyError('INVALID_INPUT', 'chatNewSession needs a persona role');
+        const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
+        if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+        if (!ctx.supervisor) {
+          throw new ArtinareyError('STORE_OFFLINE', 'session supervisor is unavailable');
+        }
+        const message = str(params.message)?.trim()
+          || `You are ${persona.role}. Continue from the last thing you were doing in this worktree, then ask the user for further instructions.`;
+        const worktreeId = str(params.worktreeId) ?? null;
+        const confirmed = bool(params.confirm) ?? false;
+        const result = await ctx.supervisor.restartForUser(
+          project.id, persona.id, message, worktreeId, confirmed,
+        );
         if (!result.ok) {
           if (result.pending && result.approvalId) {
             return ok(request.id, {
