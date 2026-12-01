@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newId } from './ids.ts';
 import { openRegistry } from './registry.ts';
+import { writeTodo } from './persona-todo.ts';
 import { readPersona, writePersona } from './persona-store.ts';
 import { adoptWorktree, listGitWorktrees } from './worktree.ts';
 import {
@@ -202,11 +203,17 @@ test('roster reports every persona with state, home worktree, and last task', ()
     state: 'active', vendor: null, last_vendor_session_id: null,
   });
   writeFileSync(join(s.storeDir, 'personas', b, 'status.md'), 'Finished the auth review.');
+  s.registry.worktrees.upsert({
+    id: s.wt1, projectId: s.project.id, path: join(s.root, 'wt1'), branch: 'artinarey/auth',
+  });
+  writeTodo(s.storeDir, a, 'Doing: the auth gate.\nNext: mail the lead.', 'test');
 
   const entries = roster(s.registry, s.storeDir, s.project.id);
   assert.deepEqual(entries.map((e) => e.personaId), [a, b]);
   assert.equal(entries[0]?.homeWorktreeId, s.wt1);
   assert.equal(entries[0]?.state, 'active');
+  assert.equal(entries[0]?.branch, 'artinarey/auth');
+  assert.match(entries[0]?.focus ?? '', /the auth gate/);
   assert.match(entries[1]?.lastTask ?? '', /auth review/);
   s.registry.close();
 });

@@ -5,6 +5,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { ArtinareyError, type ArtinareyErrorCode } from './errors.ts';
 import { newId } from './ids.ts';
+import { readTodo } from './persona-todo.ts';
 import { personaDir, readPersona, writePersona, type PersonaState } from './persona-store.ts';
 import { appendJournal } from './store.ts';
 import type { Registry } from './registry.ts';
@@ -121,6 +122,8 @@ export type RosterEntry = {
   state: string;
   homeWorktreeId: string | null;
   lastTask: string;
+  branch: string | null;
+  focus: string;
 };
 
 function audit(storeDir: string, event: Record<string, unknown>): void {
@@ -252,12 +255,18 @@ export function createPersona(
 }
 
 export function roster(registry: Registry, storeDir: string, projectId: string): RosterEntry[] {
+  const branches = new Map(
+    registry.worktrees.list(projectId).map((worktree) => [worktree.id, worktree.branch]),
+  );
   return registry.personas.list(projectId).map((persona) => {
     const state = readPersona(storeDir, persona.id);
     const statusFile = join(storeDir, 'personas', persona.id, 'status.md');
     const lastTask = existsSync(statusFile)
       ? readFileSync(statusFile, 'utf8').trim().replace(/\s+/g, ' ')
       : '';
+    const todo = readTodo(storeDir, persona.id);
+    const focus = todo.split('\n').map((line) => line.trim())
+      .find((line) => /^(doing|next):/i.test(line))?.replace(/^[^:]+:\s*/, '') ?? '';
     return {
       personaId: persona.id,
       name: persona.name,
@@ -265,6 +274,8 @@ export function roster(registry: Registry, storeDir: string, projectId: string):
       state: state.state,
       homeWorktreeId: state.home_worktree_id,
       lastTask,
+      branch: state.home_worktree_id ? branches.get(state.home_worktree_id) ?? null : null,
+      focus,
     };
   });
 }

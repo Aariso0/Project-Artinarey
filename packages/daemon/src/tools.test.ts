@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
 import {
   buildIndex, createPersona, createTask, findMarker, listGitWorktrees, newId, openRegistry,
   queryMail, readPersona, readTasks, readTodo, releaseShared, resolveXdgPaths, serializeMail,
-  updateTask, validateMail, withProjectLock, writeMarker, type Registry,
+  updateTask, validateMail, withProjectLock, writeMarker, writeTodo, type Registry,
 } from '@artinarey/core';
 import { createRpcServer, type RpcResponse, type RpcServer } from './server.ts';
 import {
@@ -261,6 +261,31 @@ test('tool calls before attach are refused with NO_PROJECT', async (t) => {
   if (!response.ok) {
     assert.equal(response.error.code, 'NO_PROJECT');
     assert.match(response.error.message, /init|attach/);
+  }
+});
+
+test('check_in reports the claimed persona branch and live focus', async (t) => {
+  const s = setup();
+  const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev-a', 'Dev A');
+  const cleanup = track(t, s);
+
+  const started = await serve(s);
+  cleanup.server = started.server;
+  const client = await openClient(started.socketPath);
+  cleanup.clients.push(client);
+  await attach(client, s.worktrees[0]!);
+  await claim(client, dev);
+  s.registry.worktrees.upsert({
+    id: s.ids[0]!, projectId: s.project.id, path: s.worktrees[0]!, branch: 'artinarey/delete-button',
+  });
+  writeTodo(s.project.storeDir, dev, 'Doing: delete button UI.\nNext: add tests.', 'test');
+
+  const response = await client.call('check_in');
+  assert.equal(response.ok, true, JSON.stringify(response));
+  if (response.ok) {
+    const text = (response.result as { text: string }).text;
+    assert.match(text, /artinarey\/delete-button/);
+    assert.match(text, /delete button UI/);
   }
 });
 
