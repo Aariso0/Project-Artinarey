@@ -5,10 +5,11 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   adoptWorktree, branchChangedFiles, buildIndex, changedFiles, claimPersona,
-  createPersona, createWorktree, findMarker,
+  createPersona, createWorktree, deleteProject, findMarker,
   listGitWorktrees, loadConfig, openRegistry, planWorktree, readPersona, readTasks,
   reconcileWorktrees, rehomePersona, releasePersona, removeWorktree, resolveIdentity, resolveRepo,
   resolveXdgPaths, roster, rollbackFailedClaim, saveConfig, uncoveredFiles,
+  unregisterProject, unregisterWorktree,
   ArtinareyError, cloneProjectInto, connectOpencodeAt, InvalidOpencodeConfigError,
   opencodeGlobalConfigPath, registerProjectAt,
 } from '@artinarey/core';
@@ -64,6 +65,13 @@ function resolveWorktree(registry: RegistryHandle, token: string): Resolution {
       || worktree.branch === `artinarey/${token}`);
   if (matches.length > 1) return { error: `ambiguous worktree: ${token}` };
   return { id: matches[0]?.id };
+}
+
+function localWorktree(registry: RegistryHandle, projectId: string, token: string) {
+  const rows = registry.worktrees.list(projectId);
+  return rows.find((worktree) => worktree.id === token)
+    ?? rows.find((worktree) => basename(worktree.path) === token)
+    ?? rows.find((worktree) => worktree.branch === token || worktree.branch === `artinarey/${token}`);
 }
 
 /** Bindings have no by-persona lookup, so find the worktree this persona came from. */
@@ -170,6 +178,59 @@ export async function main(
     }
   }
 
+  if (command === 'project' && args[0] === 'remove') {
+    const projectId = args[1];
+    if (!projectId || projectId.startsWith('--')) {
+      console.error('usage: artinarey project remove <project-id>');
+      return 2;
+    }
+    try {
+      const registry = openRegistry(resolveXdgPaths(env).registryFile);
+      try {
+        const result = unregisterProject(registry, projectId);
+        console.log(`unregistered project ${projectId}`);
+        if (!result.auditWritten) {
+          console.error(`warning: project unregistered but audit event was not written: ${result.auditError ?? 'unknown error'}`);
+        }
+        return 0;
+      } finally {
+        registry.close();
+      }
+    } catch (err) {
+      console.error(`project remove failed: ${(err as Error).message}`);
+      return 1;
+    }
+  }
+
+  if (command === 'project' && args[0] === 'delete') {
+    const projectId = args[1];
+    if (!projectId || projectId.startsWith('--') || !args.includes('--yes')) {
+      console.error('usage: artinarey project delete <project-id> --yes');
+      return 2;
+    }
+    try {
+      const registry = openRegistry(resolveXdgPaths(env).registryFile);
+      try {
+        const result = deleteProject(registry, projectId);
+        console.log(`deleted project ${projectId}`);
+        if (!result.auditWritten) {
+          console.error(`warning: project deleted but audit event was not written: ${result.auditError ?? 'unknown error'}`);
+        }
+        return 0;
+      } finally {
+        registry.close();
+      }
+    } catch (err) {
+      console.error(`project delete failed: ${(err as Error).message}`);
+      return 1;
+    }
+  }
+
+  if (command === 'project') {
+    console.error('usage: artinarey project open <path> | clone <url> <folder> | remove <project-id> | delete <project-id> --yes');
+    return 2;
+  }
+
   if (command === 'worktree' && args[0] === 'new') {
     const name = args[1];
     const yes = args.includes('--yes');
@@ -269,18 +330,15 @@ export async function main(
           console.error(`unknown project: ${marker.marker.project_id}`);
           return 1;
         }
-        const rows = registry.worktrees.list(project.id);
-        const row = rows.find((wt) => wt.id === name)
-          ?? rows.find((wt) => basename(wt.path) === name)
-          ?? rows.find((wt) => wt.branch === name || wt.branch === `artinarey/${name}`);
+        const row = localWorktree(registry, project.id, name);
         if (!row) {
           console.error(`unknown worktree: ${name}`);
           return 1;
         }
-        const removal = removeWorktree(registry, project.id, row.id);
-        console.log(`removed ${row.path}`);
+        const removal = unregisterWorktree(registry, project.id, row.id);
+        console.log(`unregistered ${row.path}`);
         if (!removal.auditWritten) {
-          console.error(`warning: worktree removed but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
+          console.error(`warning: worktree unregistered but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
         }
         return 0;
       } finally {
@@ -292,9 +350,48 @@ export async function main(
     }
   }
 
+  if (command === 'worktree' && args[0] === 'delete') {
+    const name = args[1];
+    if (!name || name.startsWith('--') || !args.includes('--yes')) {
+      console.error('usage: artinarey worktree delete <name> --yes');
+      return 2;
+    }
+    try {
+      const marker = findMarker(cwd);
+      if (!marker) {
+        console.error('no .artinarey.json found; run artinarey init');
+        return 1;
+      }
+      const registry = openRegistry(resolveXdgPaths(env).registryFile);
+      try {
+        const project = registry.projects.get(marker.marker.project_id);
+        if (!project) {
+          console.error(`unknown project: ${marker.marker.project_id}`);
+          return 1;
+        }
+        const row = localWorktree(registry, project.id, name);
+        if (!row) {
+          console.error(`unknown worktree: ${name}`);
+          return 1;
+        }
+        const removal = removeWorktree(registry, project.id, row.id);
+        console.log(`deleted ${row.path}`);
+        if (!removal.auditWritten) {
+          console.error(`warning: worktree deleted but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
+        }
+        return 0;
+      } finally {
+        registry.close();
+      }
+    } catch (err) {
+      console.error(`worktree delete failed: ${(err as Error).message}`);
+      return 1;
+    }
+  }
+
   if (command === 'worktree') {
     if (args[0] !== 'list') {
-      console.error('usage: artinarey worktree new <name> [--base REF] [--yes] | adopt <path> | remove <name> | list');
+      console.error('usage: artinarey worktree new <name> [--base REF] [--yes] | adopt <path> | remove <name> | delete <name> --yes | list');
       return 2;
     }
     try {
