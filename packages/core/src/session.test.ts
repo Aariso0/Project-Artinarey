@@ -178,6 +178,11 @@ test('committed role cards state each identity and its working rules', () => {
     assert.match(card, /check your inbox for new mail/i);
     assert.match(card, /`todo\.md`/);
     assert.match(card, /merges branches by hand/i);
+    assert.match(card, /`docs\/`/i);
+    assert.match(card, /no inline comments/i);
+    assert.match(card, /ask (the )?senior dev/i);
+    assert.match(card, /`check_in`/);
+    assert.match(card, /branch/i);
   }
 });
 
