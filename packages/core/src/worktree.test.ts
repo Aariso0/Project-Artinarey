@@ -769,6 +769,36 @@ test('removeWorktree refuses a bound worktree without touching the branch or bin
   }
 });
 
+test('unregisterWorktree keeps the folder and git worktree but clears Artinarey state', () => {
+  const { dir, repo, storeDir, registry, project } = newProjectRepo();
+  try {
+    const target = join(repo, '.worktrees', 'unregistered');
+    git(['worktree', 'add', '-q', '-b', 'artinarey/unregistered', target], repo);
+    const worktree = core.adoptWorktree(registry, storeDir, project.id, target);
+    const persona = core.createPersona(registry, storeDir, project.id, 'dev-unregistered', 'Unregistered');
+    registry.bindings.bind(persona, worktree.id);
+    registry.sessions.append({
+      projectId: project.id, worktreeId: worktree.id, personaId: persona,
+      vendor: 'opencode', startedAt: '2026-12-01T10:00:00Z',
+    });
+    core.releasePersona(registry, storeDir, persona);
+
+    core.unregisterWorktree(registry, project.id, worktree.id);
+
+    assert.equal(existsSync(target), true);
+    assert.equal(listGitWorktrees(repo).some((row) => samePath(row.path, target)), true);
+    assert.equal(core.readMarker(target), undefined);
+    assert.equal(registry.worktrees.list(project.id).some((row) => row.id === worktree.id), false);
+    assert.deepEqual(registry.sessions.list(project.id), []);
+    const events = readFileSync(join(storeDir, 'events', 'audit.jsonl'), 'utf8')
+      .trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.equal(events.some((event) => event.type === 'worktree_unregistered'), true);
+  } finally {
+    registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('removeWorktree after release drops git worktree, sessions and only its registry row, keeping the branch', () => {
   const { dir, repo, storeDir, registry, project } = newProjectRepo();
   try {

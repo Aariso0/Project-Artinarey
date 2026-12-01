@@ -142,6 +142,20 @@ export function auditWorktreeRemoval(
   });
 }
 
+export function auditWorktreeUnregistration(
+  storeDir: string, worktreeId: string, sessionsRemoved: number,
+): void {
+  audit(storeDir, {
+    type: 'worktree_unregistered', worktree_id: worktreeId, sessions_removed: sessionsRemoved,
+  });
+}
+
+export function auditProjectRemoval(
+  storeDir: string, projectId: string, kind: 'unregistered' | 'deleted',
+): void {
+  audit(storeDir, { type: `project_${kind}`, project_id: projectId });
+}
+
 /** Bindings have no by-persona lookup, so find the path through registered worktrees. */
 function boundWorktreePath(registry: Registry, personaId: string): string | undefined {
   for (const project of registry.projects.list()) {
