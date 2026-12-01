@@ -174,6 +174,7 @@ export type Registry = {
     list(): Project[];
     /** Move is the only reason a registered store path changes. */
     updateStoreDir(id: string, storeDir: string): void;
+    delete(id: string): void;
   };
   worktrees: {
     upsert(input: WorktreeInput): void;
@@ -198,10 +199,12 @@ export type Registry = {
     end(id: string, endedAt: string): void;
     list(projectId: string): SessionEvent[];
     deleteForWorktree(worktreeId: string): void;
+    deleteForProject(projectId: string): void;
   };
   moves: {
     append(event: MoveInput): void;
     list(projectId: string): MoveEvent[];
+    deleteForProject(projectId: string): void;
   };
   /** Local per-worktree toggles. Pending approvals live in the project's store. */
   settings: {
@@ -245,6 +248,9 @@ export function openRegistry(file: string): Registry {
       updateStoreDir(id, storeDir) {
         const result = db.prepare('UPDATE projects SET store_dir = ? WHERE id = ?').run(storeDir, id);
         if (result.changes === 0) throw new ArtinareyError('NOT_FOUND', `unknown project: ${id}`);
+      },
+      delete(id) {
+        db.prepare('DELETE FROM projects WHERE id = ?').run(id);
       },
     },
     worktrees: {
@@ -334,6 +340,9 @@ export function openRegistry(file: string): Registry {
       deleteForWorktree(worktreeId) {
         db.prepare('DELETE FROM sessions WHERE worktree_id = ?').run(worktreeId);
       },
+      deleteForProject(projectId) {
+        db.prepare('DELETE FROM sessions WHERE project_id = ?').run(projectId);
+      },
     },
     moves: {
       append(event) {
@@ -344,6 +353,9 @@ export function openRegistry(file: string): Registry {
       list(projectId) {
         return (db.prepare('SELECT * FROM moves WHERE project_id = ? ORDER BY id')
           .all(projectId) as MoveRow[]).map(toMove);
+      },
+      deleteForProject(projectId) {
+        db.prepare('DELETE FROM moves WHERE project_id = ?').run(projectId);
       },
     },
     settings: {
