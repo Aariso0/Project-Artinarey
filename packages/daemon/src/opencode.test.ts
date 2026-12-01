@@ -193,6 +193,43 @@ test('stopServe kills the recorded pid and clears the handle', async () => {
   }
 });
 
+test('readMessages and readSessionStatus read the vendor session over REST', async () => {
+  const s = setup();
+  try {
+    const messages = [
+      {
+        id: 'msg_1', role: 'user', time: { created: 1000 },
+        parts: [{ type: 'text', text: 'hello' }],
+      },
+      {
+        id: 'msg_2', role: 'assistant', time: { created: 2000, completed: 2500 },
+        parts: [{ type: 'reasoning', text: 'thinking' }, { type: 'text', text: 'real reply' }],
+      },
+    ];
+    const { fetchImpl, calls } = fakeFetch((call) => ({
+      ok: true,
+      status: 200,
+      body: call.url.endsWith('/message') ? messages : { status: 'busy' },
+    }));
+    const serve = new OpencodeAdapter({
+      stateFile: s.stateFile, logDir: s.logDir, fetchImpl,
+    });
+    const state: ServeState = {
+      pid: process.pid, port: 45678, password: 'secret', startedAt: 'now',
+    };
+
+    assert.deepEqual(await serve.readMessages(state, 'vendor-1'), messages);
+    assert.equal(await serve.readSessionStatus(state, 'vendor-1'), 'busy');
+    const transcript = fetchCalls(calls, '/api/session/vendor-1/message')[0]!;
+    const status = fetchCalls(calls, '/api/session/vendor-1')[0]!;
+    assert.equal(transcript.method, 'GET');
+    assert.match(transcript.headers?.Authorization ?? '', /^Basic /);
+    assert.equal(status.method, 'GET');
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
 function fetchCalls(calls: Call[], suffix: string): Call[] {
   return calls.filter((call) => call.url.endsWith(suffix));
 }

@@ -22,6 +22,17 @@ export type HttpResponse = {
   json(): Promise<unknown>;
 };
 
+export type OpencodeMessagePart = { type?: string; text?: string };
+
+export type OpencodeMessage = {
+  id: string;
+  role: string;
+  time?: { created?: number; completed?: number };
+  parts?: OpencodeMessagePart[];
+};
+
+export type OpencodeSessionStatus = 'busy' | 'idle' | 'retry' | 'unknown';
+
 export type FetchFn = (url: string, init?: {
   method?: string;
   headers?: Record<string, string>;
@@ -272,6 +283,24 @@ export class OpencodeAdapter {
       throw new ArtinareyError('STORE_OFFLINE', 'opencode did not return a session id');
     }
     return result.id;
+  }
+
+  async readMessages(state: ServeState, sessionId: string): Promise<OpencodeMessage[]> {
+    const result = await this.request(
+      state, `/api/session/${encodeURIComponent(sessionId)}/message`, 'GET',
+    );
+    if (!Array.isArray(result)) {
+      throw new ArtinareyError('STORE_OFFLINE', 'opencode returned no message transcript');
+    }
+    return result as OpencodeMessage[];
+  }
+
+  async readSessionStatus(state: ServeState, sessionId: string): Promise<OpencodeSessionStatus> {
+    const result = await this.request(
+      state, `/api/session/${encodeURIComponent(sessionId)}`, 'GET',
+    ) as { status?: unknown };
+    const status = result?.status;
+    return status === 'busy' || status === 'idle' || status === 'retry' ? status : 'unknown';
   }
 
   async sendPrompt(state: ServeState, sessionId: string, text: string, id?: string): Promise<void> {
