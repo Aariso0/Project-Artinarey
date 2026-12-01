@@ -480,6 +480,28 @@ code {
 }
 .chat-reply p { margin: 0; font-size: 0.875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-meta { display: block; margin-top: 0.3rem; color: var(--muted); font-size: 0.75rem; }
+.chat-reply-user { align-self: flex-end; background: var(--surface-3); }
+.chat-reply-assistant { border-color: var(--accent-border, var(--border-strong)); }
+.chat-reply-system p { color: var(--muted); font-size: 0.8125rem; }
+.chat-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  align-self: flex-start;
+  padding: 0.4rem 0.625rem;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.chat-thinking-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent, var(--text));
+}
+.row-actions { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.row-actions .btn { min-height: 28px; padding: 0.25rem 0.5rem; font-size: 0.75rem; }
 .chat-composer {
   display: flex;
   align-items: flex-end;

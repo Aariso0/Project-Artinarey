@@ -9,7 +9,7 @@ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
 export function Button({
   children, onClick, variant = 'secondary', disabled = false, busy = false,
-  type = 'button', icon, className = '',
+  type = 'button', icon, className = '', ariaLabel,
 }: {
   children: ReactNode;
   onClick?: () => void;
@@ -19,6 +19,7 @@ export function Button({
   type?: 'button' | 'submit';
   icon?: ReactNode;
   className?: string;
+  ariaLabel?: string;
 }) {
   return (
     <button
@@ -27,6 +28,7 @@ export function Button({
       onClick={onClick}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
+      aria-label={ariaLabel}
     >
       {busy ? <span className="btn-spinner" aria-hidden="true" /> : icon}
       <span>{children}</span>

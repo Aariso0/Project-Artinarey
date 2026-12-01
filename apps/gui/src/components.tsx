@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowsLeftRight, CheckCircle, ClockClockwise, FolderOpen, GitBranch, HardDrives,
   ListChecks, Warning,
 } from '@phosphor-icons/react';
 import type {
-  DaemonError, GuiApproval, GuiAudit, GuiChatReply, GuiLease, GuiMoveStatus, GuiPreMerge,
-  GuiProject, GuiSession, GuiStorage, GuiTask, GuiWorktree,
+  DaemonError, GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiLease, GuiMoveStatus,
+  GuiPreMerge, GuiProject, GuiSession, GuiStorage, GuiTask, GuiWorktree,
 } from './api.ts';
 import {
   Button, Chip, EmptyState, IconButton, Modal, Select, TextField, Toggle,
 } from './ui.tsx';
+import { useMotionEnabled, useMotionTransition } from './motion.ts';
 import { CHAT_INPUT_ID, isChatSendShortcut, takeChatFocus } from './shortcuts.ts';
 // Shared with the daemon so Chat keeps one reply form; the window declares no
 // package dependency on core, so the helper is imported by path.
@@ -71,13 +73,18 @@ function tone(status: string): 'active' | 'offline' | 'warning' | 'success' | 'n
   return 'neutral';
 }
 
-export function ProjectView({ rows }: { rows: GuiProject[] }) {
+export function ProjectView({ rows, onRemove, onDelete, busy = false }: {
+  rows: GuiProject[];
+  onRemove: (projectId: string) => void;
+  onDelete: (projectId: string) => void;
+  busy?: boolean;
+}) {
   return (
     <Panel id="projects" title="Projects" meta={`${rows.length} total`}>
       {rows.length === 0
         ? <EmptyState title="No projects" message="Register a project to see its store health here." />
         : (
-          <Table headers={['Project', 'Store path', 'Bytes', 'Free bytes', 'Status']}>
+          <Table headers={['Project', 'Store path', 'Bytes', 'Free bytes', 'Status', 'Actions']}>
             {rows.map((project) => (
               <tr key={project.id}>
                 <th scope="row">{project.name}</th>
@@ -85,6 +92,21 @@ export function ProjectView({ rows }: { rows: GuiProject[] }) {
                 <td className="numeric">{project.bytes.toLocaleString('en-US')}</td>
                 <td className="numeric">{project.freeBytes.toLocaleString('en-US')}</td>
                 <td><Chip tone={tone(project.status)}>{project.status}</Chip></td>
+                <td>
+                  <div className="row-actions">
+                    <Button
+                      onClick={() => onRemove(project.id)}
+                      disabled={busy}
+                      ariaLabel={`Remove project ${project.name}`}
+                    >Remove</Button>
+                    <Button
+                      variant="danger"
+                      onClick={() => onDelete(project.id)}
+                      disabled={busy}
+                      ariaLabel={`Delete project ${project.name}`}
+                    >Delete</Button>
+                  </div>
+                </td>
               </tr>
             ))}
           </Table>
@@ -122,13 +144,18 @@ export function PersonaView({ rows, onNew }: {
   );
 }
 
-export function WorktreeView({ rows }: { rows: GuiWorktree[] }) {
+export function WorktreeView({ rows, onRemove, onDelete, busy = false }: {
+  rows: GuiWorktree[];
+  onRemove: (worktreeId: string) => void;
+  onDelete: (worktreeId: string) => void;
+  busy?: boolean;
+}) {
   return (
     <Panel id="worktrees" title="Worktrees" meta={`${rows.length} total`}>
       {rows.length === 0
         ? <EmptyState title="No worktrees" message="Create or adopt a worktree to get started." />
         : (
-          <Table headers={['Path', 'Branch', 'Persona', 'Locked', 'Prunable', 'Auto-approve']}>
+          <Table headers={['Path', 'Branch', 'Persona', 'Locked', 'Prunable', 'Auto-approve', 'Actions']}>
             {rows.map((worktree) => (
               <tr key={worktree.id}>
                 <th scope="row"><code>{worktree.path}</code></th>
@@ -137,6 +164,21 @@ export function WorktreeView({ rows }: { rows: GuiWorktree[] }) {
                 <td>{worktree.locked ? 'locked' : 'unlocked'}</td>
                 <td>{worktree.prunable ? 'prunable' : 'kept'}</td>
                 <td>{worktree.autoApprove ? 'on' : 'off'}</td>
+                <td>
+                  <div className="row-actions">
+                    <Button
+                      onClick={() => onRemove(worktree.id)}
+                      disabled={busy}
+                      ariaLabel={`Remove worktree ${worktree.path}`}
+                    >Remove</Button>
+                    <Button
+                      variant="danger"
+                      onClick={() => onDelete(worktree.id)}
+                      disabled={busy}
+                      ariaLabel={`Delete worktree ${worktree.path}`}
+                    >Delete</Button>
+                  </div>
+                </td>
               </tr>
             ))}
           </Table>
@@ -318,7 +360,70 @@ export function ApprovalsView({ approvals, onDecide, busy = false }: {
   );
 }
 
-export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, onFocusHandled, modalOpen = false }: {
+export type ChatEntry = {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  meta: string;
+};
+
+export function chatEntries(replies: GuiChatReply[], thread: GuiChatThread): ChatEntry[] {
+  const scoped = replies.filter((reply) => !thread.sessionId
+    || reply.sessionId === thread.sessionId
+    || Boolean(reply.approvalId));
+  const real: ChatEntry[] = thread.messages.map((message) => ({
+    id: `message-${message.id}`,
+    role: message.role === 'assistant' ? 'assistant' : 'user',
+    text: message.text,
+    meta: message.role === 'assistant' ? 'assistant' : 'you',
+  }));
+  const notices: ChatEntry[] = scoped.map((reply) => {
+    let meta = 'sent to session';
+    if (reply.approvalId && isChatAwaitingApproval(reply.text, reply.approvalId)) {
+      meta = `awaiting approval ${reply.approvalId}`;
+    } else if (isChatSessionStart(reply.text, reply.sessionId)) {
+      meta = 'started session';
+    }
+    return { id: `notice-${reply.id}`, role: 'system', text: reply.text, meta };
+  });
+  return [...real, ...notices];
+}
+
+function ThinkingIndicator({ visible, transition }: {
+  visible: boolean;
+  transition: ReturnType<typeof useMotionTransition>;
+}) {
+  const enabled = useMotionEnabled();
+  return (
+    <AnimatePresence>
+      {visible && (
+        <motion.div
+          className="chat-thinking"
+          role="status"
+          aria-label="thinking"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -3 }}
+          transition={transition}
+        >
+          <motion.span
+            className="chat-thinking-dot"
+            aria-hidden="true"
+            animate={enabled
+              ? { opacity: [0.35, 1, 0.35], scale: [0.85, 1, 0.85] }
+              : { opacity: 1, scale: 1 }}
+            transition={enabled
+              ? { duration: 1.2, repeat: Infinity, ease: [0.4, 0, 0.2, 1] }
+              : { duration: 0 }}
+          />
+          <span>thinking</span>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, onFocusHandled, modalOpen = false, thread, onNewSession }: {
   replies: GuiChatReply[];
   roles: string[];
   selectedRole: string;
@@ -329,9 +434,13 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
   focusSignal?: number;
   onFocusHandled?: () => void;
   modalOpen?: boolean;
+  thread?: GuiChatThread;
+  onNewSession?: (role: string) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState('');
   const editGeneration = useRef(0);
+  const transition = useMotionTransition('quick');
+  const entries = chatEntries(replies, thread ?? { sessionId: null, thinking: false, messages: [] });
   useEffect(() => {
     takeChatFocus(focusSignal, () => inputRef?.current?.focus(), () => onFocusHandled?.());
   }, [focusSignal, inputRef, onFocusHandled]);
@@ -342,20 +451,17 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
     if (await onSend(message, selectedRole) && editGeneration.current === generation) setDraft('');
   }
   return (
-    <Panel id="chat" title="Chat" meta={replies.length ? `${replies.length} replies` : undefined}>
+    <Panel id="chat" title="Chat" meta={entries.length ? `${entries.length} messages` : undefined}>
       <div className="chat-thread" aria-live="polite">
-        {replies.length === 0
+        {entries.length === 0
           ? <EmptyState title="Start a conversation" message="Messages go to the selected persona's live session, or start a session when none is running." />
-          : replies.map((reply) => (
-            <div className="chat-reply" key={reply.id}>
-              <p>{reply.text}</p>
-              <span className="chat-meta">
-                {reply.approvalId && isChatAwaitingApproval(reply.text, reply.approvalId)
-                  ? 'awaiting approval'
-                  : isChatSessionStart(reply.text, reply.sessionId) ? 'started session' : 'sent to session'}
-              </span>
+          : entries.map((entry) => (
+            <div className={`chat-reply chat-reply-${entry.role}`} key={entry.id}>
+              <p>{entry.text}</p>
+              <span className="chat-meta">{entry.meta}</span>
             </div>
           ))}
+        <ThinkingIndicator visible={Boolean(thread?.thinking)} transition={transition} />
       </div>
       <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <Select
@@ -391,6 +497,14 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
           busy={busy}
           disabled={!draft.trim() || !selectedRole}
         >Send</Button>
+        {onNewSession && (
+          <Button
+            type="button"
+            busy={busy}
+            disabled={!selectedRole}
+            onClick={() => { void onNewSession(selectedRole); }}
+          >New session</Button>
+        )}
       </form>
     </Panel>
   );

@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   App, AppView, appendChatReply, cancelPendingChat, chatPersonaRoles, chatThread,
-  createPersonaWithOutcome, createScopeGuard, initialScopeState,
+  confirmationCopy, createPersonaWithOutcome, createScopeGuard, initialScopeState,
   loadSnapshots, mailRecipientOptions, reconnectMcp, reconnectNotice, refreshLoadedScope,
   scopeReducer, scopedMailQuery, sendChatToPersona, typedError, type PendingChatDecide,
   type ScopeState, type Snapshots,
@@ -17,8 +17,8 @@ import {
   CHAT_SENT_TEXT, chatAwaitingApprovalText, chatStartedText,
 } from '../../../packages/core/src/reply.ts';
 import {
-  ApprovalsView, AuditView, ChatView, canCreatePersona, newPersonaRoleOptions,
-  PreMergeView, SessionsView, STANDARD_ROLES, StorageView, TasksView,
+  ApprovalsView, AuditView, ChatView, canCreatePersona, chatEntries, newPersonaRoleOptions,
+  PreMergeView, ProjectView, SessionsView, STANDARD_ROLES, StorageView, TasksView, WorktreeView,
 } from './components.tsx';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -195,6 +195,30 @@ test('every worktree gets an auto-approve toggle, including worktrees without a 
   for (const worktree of snapshots.worktrees) {
     assert.ok(html.includes(`Auto-approve worktree ${worktree.id}`));
   }
+});
+
+test('project and worktree rows expose remove and delete controls with distinct labels', () => {
+  const projects = renderView(createElement(ProjectView, {
+    rows: snapshots.projects, onRemove: () => {}, onDelete: () => {},
+  }));
+  assert.match(projects, /aria-label="Remove project Artinarey"/);
+  assert.match(projects, /aria-label="Delete project Artinarey"/);
+  assert.match(projects, /Remove<\/span>/);
+  assert.match(projects, /Delete<\/span>/);
+
+  const worktrees = renderView(createElement(WorktreeView, {
+    rows: snapshots.worktrees, onRemove: () => {}, onDelete: () => {},
+  }));
+  assert.match(worktrees, /aria-label="Remove worktree/);
+  assert.match(worktrees, /aria-label="Delete worktree/);
+});
+
+test('destructive confirmations say which folders survive or are deleted', () => {
+  assert.match(confirmationCopy('worktree-remove', '/tmp/wt').description, /folder and Git worktree stay/i);
+  assert.match(confirmationCopy('worktree-delete', '/tmp/wt').description, /deleted/i);
+  assert.match(confirmationCopy('project-remove', 'Demo').description, /folders stay on disk/i);
+  assert.match(confirmationCopy('project-delete', 'Demo').description, /worktrees and its store/i);
+  assert.equal(confirmationCopy('project-delete', 'Demo').label, 'Delete project');
 });
 
 test('approval, session and auto-approve controls are disabled while an action is pending', () => {
@@ -499,14 +523,15 @@ test('scope helpers derive mail recipients and typed errors', () => {
   assert.deepEqual(typedError('bad'), { code: 'INTERNAL_ERROR', message: 'bad' });
 });
 
-test('the chat selector lists current personas and the standard roles still missing', () => {
+test('the chat selector lists every registered persona in the project', () => {
   const roles = chatPersonaRoles(snapshots.personas);
-  assert.deepEqual(roles, ['senior-dev', 'dev0', 'dev1', 'developer', 'researcher', 'tester']);
+  assert.deepEqual(roles, ['senior-dev', 'dev0', 'dev1']);
   const chat = renderView(createElement(ChatView, {
     replies: [], roles, selectedRole: '', onSelectRole: () => {}, onSend: async () => true, busy: false,
   }));
   assert.match(chat, /Choose a persona/);
-  assert.match(chat, /<option value="researcher">researcher<\/option>/);
+  assert.match(chat, /<option value="dev1">dev1<\/option>/);
+  assert.doesNotMatch(chat, /<option value="researcher">researcher<\/option>/);
   assert.doesNotMatch(chat, /value="senior-dev" selected=""/, 'senior-dev is not a hidden default');
   assert.match(chat, /disabled=""[^>]*><span>Send<\/span><\/button>/);
   assert.doesNotMatch(chat, /queued as mail|senior dev/i);
@@ -527,6 +552,46 @@ test('chat labels follow the shared reply form, never reply prose', () => {
   assert.equal(chat.match(/sent to session/g)?.length, 2);
   assert.equal(chat.match(/started session/g)?.length, 1);
   assert.doesNotMatch(chat, /queued as mail|copied to/i);
+});
+
+test('Chat renders the real transcript, thinking state and a new-session control', () => {
+  const replies = [{
+    id: 'r1', text: CHAT_SENT_TEXT, queued: false as const, copiedTo: null, sessionId: 'session-1',
+  }];
+  const thread = {
+    sessionId: 'session-1', thinking: true,
+    messages: [
+      { id: 'msg_1', role: 'user', text: 'hello', time: 1000 },
+      { id: 'msg_2', role: 'assistant', text: 'real reply', time: 2000 },
+    ],
+  };
+  assert.deepEqual(chatEntries(replies, thread), [
+    { id: 'message-msg_1', role: 'user', text: 'hello', meta: 'you' },
+    { id: 'message-msg_2', role: 'assistant', text: 'real reply', meta: 'assistant' },
+    { id: 'notice-r1', role: 'system', text: CHAT_SENT_TEXT, meta: 'sent to session' },
+  ]);
+  const html = renderView(createElement(ChatView, {
+    replies, roles: ['dev0'], selectedRole: 'dev0', onSelectRole: () => {},
+    onSend: async () => true, busy: false, thread, onNewSession: async () => true,
+  }));
+  assert.match(html, /class="chat-reply chat-reply-assistant"/);
+  assert.match(html, /real reply/);
+  assert.match(html, /aria-label="thinking"/);
+  assert.match(html, /New session<\/span><\/button>/);
+});
+
+test('Chat hides delivery notices from sessions it no longer displays', () => {
+  const stale = {
+    id: 'old', text: CHAT_SENT_TEXT, queued: false as const,
+    copiedTo: null, sessionId: 'old-session',
+  };
+  const fresh = {
+    id: 'new', text: CHAT_SENT_TEXT, queued: false as const,
+    copiedTo: null, sessionId: 'session-1',
+  };
+  assert.deepEqual(chatEntries([stale, fresh], {
+    sessionId: 'session-1', thinking: false, messages: [],
+  }), [{ id: 'notice-new', role: 'system', text: CHAT_SENT_TEXT, meta: 'sent to session' }]);
 });
 
 test('Chat replies stay with the persona that received them', () => {
@@ -560,6 +625,26 @@ test('chatThread ignores inherited Object members as reply threads', () => {
   assert.match(chat, /Sent to the live session\./);
 });
 
+test('actions confirm destructive work before calling the daemon', () => {
+  const source = readFileSync(join(here, 'App.tsx'), 'utf8');
+  for (const call of [
+    'api.removeWorktree(projectId, id)', 'api.deleteWorktree(projectId, id)',
+    'api.removeProject(id)', 'api.deleteProject(id)',
+  ]) {
+    assert.ok(source.includes(call), `${call} is wired`);
+  }
+  assert.match(source, /'worktree-delete', name/);
+  assert.match(source, /'project-delete', name/);
+});
+
+test('Chat polls the real thread and confirms a busy restart', () => {
+  const source = readFileSync(join(here, 'App.tsx'), 'utf8');
+  assert.match(source, /api\.chatThread\(projectId, chatRole\)/);
+  assert.match(source, /api\.chatNewSession\(/);
+  assert.match(source, /'chat-restart', role/);
+  assert.match(source, /'NEEDS_CONFIRMATION'/);
+});
+
 test('ChatView remounts per project so an unsent draft cannot cross projects', () => {
   const source = readFileSync(join(here, 'App.tsx'), 'utf8');
   const start = source.indexOf('<ChatView');
@@ -577,7 +662,7 @@ test('ChatView labels an approval-waiting reply without calling it delivered', (
     onSend: async () => true, busy: false,
   }));
   assert.match(chat, /awaiting approval a-1/i);
-  assert.match(chat, /awaiting approval<\/span>/);
+  assert.match(chat, /awaiting approval a-1<\/span>/);
   assert.doesNotMatch(chat, /sent to session/);
 });
 

@@ -2,17 +2,17 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { AnimatePresence, motion } from 'motion/react';
 import { Bell, ChatCircle, Gear, SquaresFour } from '@phosphor-icons/react';
 import type {
-  GuiApproval, GuiAudit, GuiChatReply, GuiLease, GuiMail, GuiMoveStatus, GuiPersona,
-  GuiPreMerge, GuiProject, GuiProjectSetup, GuiReconnectResult, GuiSession, GuiStorage,
-  GuiTask, GuiWorktree,
+  GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiLease, GuiMail, GuiMoveStatus,
+  GuiPersona, GuiPreMerge, GuiProject, GuiProjectSetup, GuiReconnectResult, GuiSession,
+  GuiStorage, GuiTask, GuiWorktree,
 } from './api.ts';
 import { type DaemonError, type GuiApi, type MailQuery } from './api.ts';
 import {
   AdoptDialog, ApprovalsView, AuditView, BlockerModal, ChatView, Logo, NewPersonaDialog,
   NewWorktreeDialog, PersonaMissingDialog, PersonaView, PreMergeView, ProjectSetupDialog,
-  ProjectView, SessionsView, STANDARD_ROLES, StorageView, TasksView, WorktreeView,
+  ProjectView, SessionsView, StorageView, TasksView, WorktreeView,
 } from './components.tsx';
-import { Button, ErrorBanner, Select, Skeleton, TabBar, type TabItem } from './ui.tsx';
+import { Button, ErrorBanner, Modal, Select, Skeleton, TabBar, type TabItem } from './ui.tsx';
 import { useMotionTransition } from './motion.ts';
 import {
   WORKSPACE_TABS, consumeChatFocusSignal, createShortcutHandler, cycleWorkspaceTab,
@@ -137,10 +137,8 @@ export function mailRecipientOptions(personas: GuiPersona[]): string[] {
   return [ALL_RECIPIENTS, ...new Set(personas.map((persona) => persona.role).filter(Boolean))];
 }
 
-/** Existing personas come first; standard roles without a persona remain selectable. */
 export function chatPersonaRoles(personas: GuiPersona[]): string[] {
-  const present = [...new Set(personas.map((persona) => persona.role).filter(Boolean))];
-  return [...present, ...STANDARD_ROLES.filter((role) => !present.includes(role))];
+  return [...new Set(personas.map((persona) => persona.role).filter(Boolean))];
 }
 
 export type ChatRepliesByRole = Record<string, GuiChatReply[]>;
@@ -280,6 +278,53 @@ type TabValue = WorkspaceTab;
 
 type Blocker = { project: string; worktree: string; persona: string; action: string };
 type PendingChat = { message: string; role: string; decide: PendingChatDecide };
+type Confirmation = {
+  title: string;
+  description: string;
+  label: string;
+  action: () => Promise<unknown>;
+  success: string;
+};
+
+export type ConfirmationKind =
+  | 'worktree-remove' | 'worktree-delete' | 'project-remove' | 'project-delete' | 'chat-restart';
+
+export function confirmationCopy(kind: ConfirmationKind, name: string): {
+  title: string; description: string; label: string;
+} {
+  switch (kind) {
+    case 'worktree-remove':
+      return {
+        title: 'Remove worktree from Artinarey?',
+        description: `${name} will be unregistered. Its folder and Git worktree stay on disk.`,
+        label: 'Remove worktree',
+      };
+    case 'worktree-delete':
+      return {
+        title: 'Delete worktree folder?',
+        description: `${name} and its Artinarey registration will be deleted. This cannot be undone.`,
+        label: 'Delete worktree',
+      };
+    case 'project-remove':
+      return {
+        title: 'Remove project from Artinarey?',
+        description: `${name} will be unregistered. Its repository and store folders stay on disk.`,
+        label: 'Remove project',
+      };
+    case 'project-delete':
+      return {
+        title: 'Delete project folders?',
+        description: `${name}, its worktrees and its store will be deleted. This cannot be undone.`,
+        label: 'Delete project',
+      };
+    case 'chat-restart':
+      return {
+        title: 'Stop the busy session?',
+        description: `${name} is still working. Its session will be stopped before a new one starts in the same worktree.`,
+        label: 'Stop and restart',
+      };
+  }
+}
 
 function parseBlocker(error: DaemonError): Blocker | null {
   if (error.code !== 'WORKTREE_BLOCKED') return null;
@@ -321,6 +366,11 @@ export function AppView({
   const [adopt, setAdopt] = useState(false);
   const [chatRole, setChatRole] = useState('');
   const replies = chatThread(repliesByRole, chatRole);
+  const [chatThreadState, setChatThreadState] = useState<GuiChatThread>({
+    sessionId: null, thinking: false, messages: [],
+  });
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const confirmationResolve = useRef<((accepted: boolean) => void) | null>(null);
   const [pendingChat, setPendingChat] = useState<PendingChat | null>(null);
   const pendingChatDecide = useRef<PendingChatDecide | null>(null);
   const [blocker, setBlocker] = useState<Blocker | null>(null);
@@ -332,7 +382,8 @@ export function AppView({
   const chatProjectGeneration = useRef(0);
   const pending = approvalsPending(snapshots.approvals);
   const visibleMove = move && move.projectId === projectId ? move : null;
-  const modalOpen = setup || newWorktree || newPersona || pendingChat !== null || adopt || blocker !== null;
+  const modalOpen = setup || newWorktree || newPersona || pendingChat !== null
+    || adopt || blocker !== null || confirmation !== null;
 
   useLayoutEffect(() => () => { chatProjectGeneration.current += 1; }, [projectId]);
 
@@ -341,6 +392,8 @@ export function AppView({
     setTarget('');
     setRepliesByRole({});
     setChatRole('');
+    setChatThreadState({ sessionId: null, thinking: false, messages: [] });
+    finishConfirmation(false);
     setPendingChat(null);
     return () => cancelPendingChat(pendingChatDecide);
   }, [projectId]);
@@ -356,6 +409,23 @@ export function AppView({
     });
     return () => { active = false; };
   }, [api, section, projectId, onActionError]);
+
+  useEffect(() => {
+    if (section !== 'chat' || !projectId || !chatRole) return;
+    let active = true;
+    const generation = chatProjectGeneration.current;
+    const load = async () => {
+      try {
+        const next = await api.chatThread(projectId, chatRole);
+        if (active && chatProjectGeneration.current === generation) setChatThreadState(next);
+      } catch {
+        return;
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 1200);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [api, section, projectId, chatRole]);
 
   const shortcutHandler = useMemo(() => createShortcutHandler({
     nextTab: () => setTab((current) => cycleWorkspaceTab(current, 1)),
@@ -408,6 +478,74 @@ export function AppView({
     } finally {
       setBusy(false);
     }
+  }
+
+  function finishConfirmation(accepted: boolean) {
+    const resolve = confirmationResolve.current;
+    confirmationResolve.current = null;
+    resolve?.(accepted);
+    setConfirmation(null);
+  }
+
+  function requestConfirmation(
+    kind: ConfirmationKind,
+    name: string,
+    action: () => Promise<unknown>,
+    success: string,
+  ): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      confirmationResolve.current = resolve;
+      setConfirmation({ ...confirmationCopy(kind, name), action, success });
+    });
+  }
+
+  async function reloadChatThread(id: string, role: string) {
+    const generation = chatProjectGeneration.current;
+    try {
+      const next = await api.chatThread(id, role);
+      if (chatProjectGeneration.current === generation) setChatThreadState(next);
+    } catch {
+      return;
+    }
+  }
+
+  async function startChatSession(id: string, role: string, confirm: boolean): Promise<boolean> {
+    const generation = chatProjectGeneration.current;
+    setChatBusy(true);
+    try {
+      const reply = await api.chatNewSession(
+        id, role, confirm, chatThreadState.sessionId ?? undefined,
+      );
+      if (chatProjectGeneration.current === generation) {
+        setRepliesByRole((current) => appendChatReply(current, role, reply));
+        await reloadChatThread(id, role);
+      }
+      onRefresh();
+      return true;
+    } catch (err) {
+      const typed = typedError(err);
+      if (typed.code !== 'NEEDS_CONFIRMATION') onActionError(typed);
+      return false;
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  async function newChatSession(role: string): Promise<boolean> {
+    if (!projectId || !role) return false;
+    if (chatThreadState.thinking) {
+      return requestConfirmation(
+        'chat-restart', role,
+        () => startChatSession(projectId, role, true),
+        'New session started.',
+      );
+    }
+    if (await startChatSession(projectId, role, false)) return true;
+    return requestConfirmation(
+      'chat-restart', role,
+      () => startChatSession(projectId, role, true),
+      'New session started.',
+    );
   }
 
   const tabs: TabItem[] = [
@@ -544,9 +682,43 @@ export function AppView({
                 <>
                   {scopeLoading && <p className="loading" role="status">Reloading snapshot…</p>}
                   <TabBar items={tabs} value={tab} onValueChange={(value) => setTab(value as TabValue)} label="Workspace views" />
-                  <ProjectView rows={snapshots.projects} />
+                  <ProjectView
+                    rows={snapshots.projects}
+                    busy={busy}
+                    onRemove={(id) => {
+                      const name = snapshots.projects.find((row) => row.id === id)?.name ?? id;
+                      void requestConfirmation(
+                        'project-remove', name,
+                        () => api.removeProject(id), `Project ${name} removed.`,
+                      );
+                    }}
+                    onDelete={(id) => {
+                      const name = snapshots.projects.find((row) => row.id === id)?.name ?? id;
+                      void requestConfirmation(
+                        'project-delete', name,
+                        () => api.deleteProject(id), `Project ${name} deleted.`,
+                      );
+                    }}
+                  />
                   <PersonaView rows={snapshots.personas} onNew={() => setNewPersona(true)} />
-                  <WorktreeView rows={snapshots.worktrees} />
+                  <WorktreeView
+                    rows={snapshots.worktrees}
+                    busy={busy}
+                    onRemove={(id) => {
+                      const name = snapshots.worktrees.find((row) => row.id === id)?.path ?? id;
+                      void requestConfirmation(
+                        'worktree-remove', name,
+                        () => api.removeWorktree(projectId, id), `Worktree ${name} removed.`,
+                      );
+                    }}
+                    onDelete={(id) => {
+                      const name = snapshots.worktrees.find((row) => row.id === id)?.path ?? id;
+                      void requestConfirmation(
+                        'worktree-delete', name,
+                        () => api.deleteWorktree(projectId, id), `Worktree ${name} deleted.`,
+                      );
+                    }}
+                  />
                 </>
               )}
               {section === 'chat' && (
@@ -561,6 +733,8 @@ export function AppView({
                   focusSignal={chatFocusSignal}
                   onFocusHandled={chatFocusHandled}
                   modalOpen={modalOpen}
+                  thread={chatThreadState}
+                  onNewSession={(role) => newChatSession(role)}
                   onSend={async (message, role) => {
                     const generation = chatProjectGeneration.current;
                     setChatBusy(true);
@@ -582,6 +756,7 @@ export function AppView({
                         onReply: (reply) => {
                           if (chatProjectGeneration.current === generation) {
                             setRepliesByRole((current) => appendChatReply(current, role, reply));
+                            void reloadChatThread(projectId, role);
                           }
                         },
                         onError: onActionError,
@@ -673,6 +848,28 @@ export function AppView({
         open={adopt}
         onOpenChange={setAdopt}
         onAdopt={(path) => void run(() => api.adoptWorktree(projectId, path), 'Worktree adopted.')}
+      />
+      <Modal
+        open={confirmation !== null}
+        onOpenChange={(open) => { if (!open) finishConfirmation(false); }}
+        title={confirmation?.title ?? ''}
+        description={confirmation?.description}
+        tone="warning"
+        footer={
+          <>
+            <Button onClick={() => finishConfirmation(false)}>Cancel</Button>
+            <Button
+              variant="danger"
+              busy={busy}
+              onClick={() => {
+                const action = confirmation?.action;
+                const success = confirmation?.success;
+                finishConfirmation(true);
+                if (action) void run(() => action(), success);
+              }}
+            >{confirmation?.label ?? 'Confirm'}</Button>
+          </>
+        }
       />
       <BlockerModal
         open={Boolean(blocker)}
