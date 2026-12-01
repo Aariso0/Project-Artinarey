@@ -1,8 +1,8 @@
 import type {
-  GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
+  GuiChatThread, GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
 } from '../../../packages/daemon/src/gui.ts';
 export type {
-  GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
+  GuiChatThread, GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
 } from '../../../packages/daemon/src/gui.ts';
 
 export type GuiProjectSetup = {
@@ -63,6 +63,12 @@ export type GuiChatReply = {
   approvalId?: string;
 };
 
+export type GuiRemovalResult = {
+  removed: true;
+  auditWritten: boolean;
+  auditError?: string;
+};
+
 export type GuiStorage = {
   dataRoot: string;
   projects: Array<{ id: string; name: string; storeDir: string; bytes: number; freeBytes: number }>;
@@ -96,9 +102,17 @@ export type GuiApi = {
   cloneProject(url: string, target: string): Promise<GuiProjectSetup>;
   createWorktree(projectId: string, branch: string, path?: string): Promise<{ id: string; path: string }>;
   adoptWorktree(projectId: string, path: string): Promise<{ id: string; path: string }>;
+  removeWorktree(projectId: string, worktreeId: string): Promise<GuiRemovalResult>;
+  deleteWorktree(projectId: string, worktreeId: string): Promise<GuiRemovalResult>;
+  removeProject(projectId: string): Promise<GuiRemovalResult>;
+  deleteProject(projectId: string): Promise<GuiRemovalResult>;
   setHomeWorktree(projectId: string, personaId: string, worktreeId: string): Promise<{ ok: true }>;
   createPersona(projectId: string, role: string, name?: string): Promise<{ id: string }>;
   chat(projectId: string, message: string, role: string, sessionId?: string): Promise<GuiChatReply>;
+  chatThread(projectId: string, role: string): Promise<GuiChatThread>;
+  chatNewSession(
+    projectId: string, role: string, confirm: boolean, worktreeId?: string,
+  ): Promise<GuiChatReply>;
   reconnectOpencode(): Promise<GuiReconnectResult>;
   storage(): Promise<GuiStorage>;
   setStorage(dataRoot: string): Promise<{ dataRoot: string }>;
@@ -193,6 +207,10 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     createWorktree: (projectId, branch, path) =>
       get('createWorktree', { projectId, branch, ...(path ? { path } : {}) }),
     adoptWorktree: (projectId, path) => get('adoptWorktree', { projectId, path }),
+    removeWorktree: (projectId, worktreeId) => get('removeWorktree', { projectId, worktreeId }),
+    deleteWorktree: (projectId, worktreeId) => get('deleteWorktree', { projectId, worktreeId }),
+    removeProject: (projectId) => get('removeProject', { projectId }),
+    deleteProject: (projectId) => get('deleteProject', { projectId }),
     setHomeWorktree: (projectId, personaId, worktreeId) =>
       get('setHomeWorktree', { projectId, personaId, worktreeId }),
     createPersona: (projectId, role, name) =>
@@ -200,6 +218,11 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     chat: (projectId, message, role, sessionId) =>
       get('chat', {
         projectId, message, role, ...(sessionId ? { sessionId } : {}),
+      }),
+    chatThread: (projectId, role) => get<GuiChatThread>('chatThread', { projectId, role }),
+    chatNewSession: (projectId, role, confirm, worktreeId) =>
+      get('chatNewSession', {
+        projectId, role, confirm, ...(worktreeId ? { worktreeId } : {}),
       }),
     reconnectOpencode: () => get<GuiReconnectResult>('reconnectOpencode'),
     storage: () => get<GuiStorage>('storage'),

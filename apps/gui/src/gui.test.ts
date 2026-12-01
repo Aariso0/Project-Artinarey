@@ -271,8 +271,14 @@ test('createApi invokes only the daemon_call command for every feature', async (
   await api.moveStatus('project-1');
   await api.moveUndo('project-1');
   await api.moveDeleteOld('project-1');
+  await api.removeWorktree('project-1', 'worktree-1');
+  await api.deleteWorktree('project-1', 'worktree-1');
+  await api.removeProject('project-1');
+  await api.deleteProject('project-1');
+  await api.chatThread('project-1', 'dev0');
+  await api.chatNewSession('project-1', 'dev0', true);
 
-  assert.equal(calls.length, 27);
+  assert.equal(calls.length, 33);
   assert.deepEqual([...new Set(calls.map((call) => call.command))], ['daemon_call']);
   assert.deepEqual(calls[18], {
     command: 'daemon_call', args: {
@@ -303,6 +309,14 @@ test('createApi invokes only the daemon_call command for every feature', async (
   assert.deepEqual(calls[20], {
     command: 'daemon_call', args: { method: 'gui.storage', params: {} },
   });
+  assert.deepEqual(calls.slice(27), [
+    { command: 'daemon_call', args: { method: 'gui.removeWorktree', params: { projectId: 'project-1', worktreeId: 'worktree-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.deleteWorktree', params: { projectId: 'project-1', worktreeId: 'worktree-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.removeProject', params: { projectId: 'project-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.deleteProject', params: { projectId: 'project-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.chatThread', params: { projectId: 'project-1', role: 'dev0' } } },
+    { command: 'daemon_call', args: { method: 'gui.chatNewSession', params: { projectId: 'project-1', role: 'dev0', confirm: true } } },
+  ]);
 });
 
 test('createApi rejects with the daemon error object, not a blank result', async () => {
@@ -772,10 +786,12 @@ test('frontend sources keep the webview free of credentials, ports and HTTP', ()
   const apiSource = readFileSync(join(here, 'api.ts'), 'utf8');
   const methods = [...new Set([...apiSource.matchAll(/get(?:<[^>]*>)?\('([^']+)'/g)].map((match) => match[1]))].sort();
   assert.deepEqual(methods, [
-    'approvals', 'approve', 'audit', 'autoApprove', 'chat', 'cloneProject', 'createPersona',
-    'createWorktree', 'adoptWorktree', 'leases', 'mail', 'moveDeleteOld', 'movePreflight', 'moveStart', 'moveStatus',
-    'moveUndo', 'openProject', 'personas', 'preMerge', 'projects', 'reconnectOpencode', 'sessions',
-    'setHomeWorktree', 'setStorage', 'stopSession', 'storage', 'tasks', 'worktrees',
+    'approvals', 'approve', 'audit', 'autoApprove', 'chat', 'chatNewSession', 'chatThread',
+    'cloneProject', 'createPersona', 'createWorktree', 'adoptWorktree', 'deleteProject',
+    'deleteWorktree', 'leases', 'mail', 'moveDeleteOld', 'movePreflight', 'moveStart', 'moveStatus',
+    'moveUndo', 'openProject', 'personas', 'preMerge', 'projects', 'reconnectOpencode',
+    'removeProject', 'removeWorktree', 'sessions', 'setHomeWorktree', 'setStorage',
+    'stopSession', 'storage', 'tasks', 'worktrees',
   ].sort());
   assert.doesNotMatch(apiSource, /\b(token|port|fetch|localStorage|http|rpc|apiKey|api_key)\b/i);
 
