@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   appendJournal, appendSession, buildIndex, CHAT_SENT_TEXT, chatAwaitingApprovalText,
-  chatStartedText, createTask,
+  chatStartedText, createTask, ensureExcludeBlock,
   loadConfig, newId, openRegistry, readPersona, readSessions, resolveXdgPaths, serializeMail,
   sessionLogFile, writeMarker, type SessionSummary,
 } from '@artinarey/core';
@@ -384,6 +384,97 @@ test('gui.mail rejects missing, unknown and traversal project ids', async (t) =>
     { id: '5', method: 'gui.mail', params: { projectId: s.project.id } }, ctx(s));
   assert.equal(valid.ok, true);
   assert.equal((valid.ok ? valid.result as GuiMail[] : []).length, 1);
+});
+
+test('removeWorktree and removeProject keep folders but clear registry rows', async (t) => {
+  const s = setup();
+  track(t, s);
+  mkdirSync(s.project.storeDir, { recursive: true });
+  for (const personaId of s.personaIds) s.registry.bindings.release(personaId);
+
+  const removed = await handleGuiRequest(
+    {
+      id: '1', method: 'gui.removeWorktree',
+      params: { projectId: s.project.id, worktreeId: s.worktreeIds[0] },
+    },
+    ctx(s),
+  );
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+  assert.equal(existsSync(s.worktreePaths[0]!), true);
+  assert.equal(existsSync(join(s.worktreePaths[0]!, '.artinarey.json')), false);
+  assert.equal(s.registry.worktrees.list(s.project.id)
+    .some((worktree) => worktree.id === s.worktreeIds[0]), false);
+
+  const project = await handleGuiRequest(
+    { id: '2', method: 'gui.removeProject', params: { projectId: s.project.id } }, ctx(s),
+  );
+  assert.equal(project.ok, true, JSON.stringify(project));
+  assert.equal(existsSync(s.project.storeDir), true);
+  assert.equal(existsSync(s.worktreePaths[1]!), true);
+  assert.deepEqual(s.registry.projects.list(), []);
+});
+
+test('deleteWorktree and deleteProject remove folders and registry rows', async (t) => {
+  const dir = join(tmpdir(), `artinarey-gui-delete-${newId()}`);
+  const runtime = join(dir, 'runtime');
+  for (const sub of ['config', 'data', 'cache', runtime]) {
+    mkdirSync(join(dir, sub), { recursive: true });
+  }
+  const paths = resolveXdgPaths({
+    HOME: dir,
+    XDG_CONFIG_HOME: join(dir, 'config'),
+    XDG_DATA_HOME: join(dir, 'data'),
+    XDG_CACHE_HOME: join(dir, 'cache'),
+    XDG_RUNTIME_DIR: runtime,
+  });
+  const registry = openRegistry(paths.registryFile);
+  t.after(() => {
+    registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+  writeFileSync(join(repo, 'README.md'), 'hello\n');
+  execFileSync('git', ['add', 'README.md'], { cwd: repo });
+  execFileSync('git', ['commit', '-q', '-m', 'initial'], { cwd: repo });
+
+  const storeDir = join(paths.dataRoot, 'store');
+  mkdirSync(storeDir, { recursive: true });
+  const project = registry.projects.create({
+    name: 'Delete', repoCommonDir: join(repo, '.git'), storeDir,
+  });
+  const worktreePath = join(dir, 'wt');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/dev', worktreePath], { cwd: repo });
+  const worktreeId = newId();
+  registry.worktrees.upsert({
+    id: worktreeId, projectId: project.id, path: worktreePath, branch: 'artinarey/dev',
+  });
+  ensureExcludeBlock(join(repo, '.git'));
+  writeMarker(worktreePath, project.id, worktreeId);
+  const rpc = { registry, paths };
+
+  const removed = await handleGuiRequest(
+    {
+      id: '1', method: 'gui.deleteWorktree',
+      params: { projectId: project.id, worktreeId },
+    },
+    rpc,
+  );
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+  assert.equal(existsSync(worktreePath), false);
+  assert.deepEqual(registry.worktrees.list(project.id), []);
+
+  const deleted = await handleGuiRequest(
+    { id: '2', method: 'gui.deleteProject', params: { projectId: project.id } }, rpc,
+  );
+  assert.equal(deleted.ok, true, JSON.stringify(deleted));
+  assert.equal(existsSync(repo), false);
+  assert.equal(existsSync(storeDir), false);
+  assert.deepEqual(registry.projects.list(), []);
 });
 
 test('acceptance fixture shows one senior dev and two developers with their mail', async (t) => {
