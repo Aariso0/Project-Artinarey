@@ -1254,26 +1254,39 @@ export class SessionSupervisor {
    * failure, so the daemon polls the parent status and its child sessions.
    */
   async pollLocks(): Promise<void> {
-    for (const project of this.registry.projects.list()) {
-      for (const lock of [...this.worktreeLocks.values()]) {
-        if (!lock.sessionId) continue;
-        const session = this.sessions(project.id).find((row) => row.id === lock.sessionId);
-        if (!session || session.status !== 'running') {
-          await this.releaseWorktreeLock(project.id, lock.worktreeId);
-          continue;
+    const projects = this.registry.projects.list();
+    const worktreeOwner = new Map<string, string>();
+    for (const project of projects) {
+      for (const worktree of this.registry.worktrees.list(project.id)) {
+        worktreeOwner.set(worktree.id, project.id);
+      }
+    }
+    for (const lock of [...this.worktreeLocks.values()]) {
+      if (!lock.sessionId) continue;
+      const projectId = worktreeOwner.get(lock.worktreeId);
+      if (!projectId) continue;
+      const current = this.worktreeLocks.get(lock.worktreeId);
+      if (current?.sessionId !== lock.sessionId) continue;
+      const session = this.sessions(projectId).find((row) => row.id === lock.sessionId);
+      if (!session || session.status !== 'running') {
+        if (this.worktreeLocks.get(lock.worktreeId)?.sessionId === lock.sessionId) {
+          await this.releaseWorktreeLock(projectId, lock.worktreeId);
         }
-        if (Date.now() - lock.takenAt < this.lockGraceMs) continue;
-        if (!session.vendorSessionId) continue;
-        try {
-          const state = await this.adapter.ensureServe();
-          const status = await this.adapter.readSessionStatus(state, session.vendorSessionId);
-          if (status === 'busy' || status === 'retry' || status === 'unknown') continue;
-          const busy = await this.adapter.readBusyChildren(state, session.vendorSessionId);
-          if (busy.length > 0) continue;
-          await this.releaseWorktreeLock(project.id, lock.worktreeId);
-        } catch {
-          // The vendor is unreachable; the lock waits for the next poll.
+        continue;
+      }
+      if (Date.now() - lock.takenAt < this.lockGraceMs) continue;
+      if (!session.vendorSessionId) continue;
+      try {
+        const state = await this.adapter.ensureServe();
+        const status = await this.adapter.readSessionStatus(state, session.vendorSessionId);
+        if (status === 'busy' || status === 'retry' || status === 'unknown') continue;
+        const busy = await this.adapter.readBusyChildren(state, session.vendorSessionId);
+        if (busy.length > 0) continue;
+        if (this.worktreeLocks.get(lock.worktreeId)?.sessionId === lock.sessionId) {
+          await this.releaseWorktreeLock(projectId, lock.worktreeId);
         }
+      } catch {
+        // The vendor is unreachable; the lock waits for the next poll.
       }
     }
   }
