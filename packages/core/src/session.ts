@@ -294,18 +294,17 @@ export function readRoleCard(rolesDir: string, role: string): string {
 export type FirstPromptInput = {
   role: string;
   roleCard: string;
-  todo: string;
   handoff: string;
   task: { id: string; title: string; scope: string[]; body: string };
   /** A user's Chat message, delivered with the first prompt of a new session. */
   message?: string;
 };
 
-/** New sessions get the role card, live todo and lease, not old context. */
+/** New sessions get the role card, how to read the live todo and the lease, not old context. */
 export function buildFirstPrompt(input: FirstPromptInput): string {
   const sections = [
     input.roleCard || `You are the ${input.role}.`,
-    `## Persona todo\n${input.todo || 'No note yet. Record what you are doing, what is done and what is planned next; check new mail before major tasks.'}`,
+    '## Persona todo\nCall `todo` to read your note. It holds what you are doing, what is done and what you plan next; check new mail before major tasks.',
     input.message ? `## User message\n${input.message}` : '',
     input.handoff ? `## Handoff from the previous persona\n${input.handoff}` : '',
     `## Task ${input.task.id}: ${input.task.title}\n${input.task.body}`,

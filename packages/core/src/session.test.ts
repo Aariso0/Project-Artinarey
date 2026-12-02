@@ -183,6 +183,9 @@ test('committed role cards state each identity and its working rules', () => {
     assert.match(card, /ask (the )?senior dev/i);
     assert.match(card, /`check_in`/);
     assert.match(card, /branch/i);
+    assert.match(card, /Send it only when the recipient must act/i);
+    assert.match(card, /imperative subject/i);
+    assert.match(card, /acceptance criteria/i);
   }
 });
 
@@ -214,7 +217,6 @@ test('an existing role-card override wins, including an empty one', () => {
     const prompt = buildFirstPrompt({
       role: 'developer',
       roleCard: readRoleCard(overrides, 'developer'),
-      todo: '',
       handoff: '',
       task: { id: 'T-1', title: 'M5', scope: ['src/**'], body: 'Build the adapter.' },
     });
@@ -225,17 +227,16 @@ test('an existing role-card override wins, including an empty one', () => {
   }
 });
 
-test('the first prompt puts the live todo right after the role card and keeps the rules', () => {
+test('the first prompt tells the agent to read its todo and keeps the rules', () => {
   const prompt = buildFirstPrompt({
     role: 'developer',
     roleCard: 'You are the project developer.',
-    todo: 'Doing: the lease gate.\nDone: reconnect tests.\nNext: Chat session.',
     handoff: 'Finish the gate.',
     message: 'Please continue with the gate.',
     task: { id: 'T-9', title: 'Gate', scope: ['src/**'], body: '' },
   });
   assert.ok(prompt.startsWith('You are the project developer.\n\n## Persona todo\n'));
-  assert.match(prompt, /Done: reconnect tests\./);
+  assert.match(prompt, /Call `todo` to read your note\./);
   assert.ok(prompt.indexOf('## Persona todo') < prompt.indexOf('## User message'));
   assert.ok(prompt.indexOf('## User message') < prompt.indexOf('## Handoff from the previous persona'));
   assert.match(prompt, /## Task T-9: Gate/);
@@ -244,10 +245,10 @@ test('the first prompt puts the live todo right after the role card and keeps th
   assert.match(prompt, /Check `inbox` at task start and end\./);
 
   const fresh = buildFirstPrompt({
-    role: 'developer', roleCard: 'You are the project developer.', todo: '',
+    role: 'developer', roleCard: 'You are the project developer.',
     handoff: '', task: { id: 'T-1', title: 'Start', scope: ['**/*'], body: '' },
   });
-  assert.match(fresh, /## Persona todo\nNo note yet\./);
+  assert.match(fresh, /## Persona todo\nCall `todo` to read your note\./);
 });
 
 test('an unknown role keeps the original first-prompt fallback', () => {
@@ -259,7 +260,6 @@ test('an unknown role keeps the original first-prompt fallback', () => {
     const prompt = buildFirstPrompt({
       role: 'admiral',
       roleCard: readRoleCard(overrides, 'admiral'),
-      todo: '',
       handoff: 'Finish the tests.',
       task: { id: 'T-1', title: 'M5', scope: ['src/**', 'docs'], body: 'Build the adapter.' },
     });

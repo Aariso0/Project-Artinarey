@@ -847,7 +847,7 @@ function chatTaskWithPendingWork(s: ReturnType<typeof setup>): { caller: Identit
   };
 }
 
-test('a user Chat start reuses the supervisor with the todo and message in the first prompt', async () => {
+test('a user Chat start reuses the supervisor with the todo tool and message in the first prompt', async () => {
   const s = setup(2);
   try {
     prepareChatPersona(s);
@@ -861,7 +861,7 @@ test('a user Chat start reuses the supervisor with the todo and message in the f
 
     const prompt = s.adapter.prompts[0]!.text;
     assert.match(s.adapter.prompts[0]!.id ?? '', /^msg_/, 'OpenCode prompt ids start with msg_');
-    assert.ok(prompt.startsWith('You are Dev 0.\n\n## Persona todo\nDoing: the gate.'));
+    assert.ok(prompt.startsWith('You are Dev 0.\n\n## Persona todo\nCall `todo` to read your note.'));
     assert.match(prompt, /## User message\nPlease finish the gate\./);
     assert.match(prompt, /## Task \S+: Chat with dev0/);
     assert.match(prompt, /## Scope \(your lease\)\n- \*\*\/\*/);

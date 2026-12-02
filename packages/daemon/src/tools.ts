@@ -17,6 +17,7 @@ import {
   queryMail,
   readPersona,
   readTasks,
+  readTodo,
   releaseShared,
   releasePersona,
   releaseWorktreeForce,
@@ -44,7 +45,7 @@ import type { SessionSupervisor } from './sessions.ts';
 export const TOOL_METHODS = new Set([
   'attach', 'release_force', 'check_in', 'claim_persona', 'inbox',
   'read_mail', 'send_mail', 'mark_done', 'report', 'worktrees',
-  'task_update', 'request_scope', 'assign_task', 'request_session', 'run_task', 'update_todo',
+  'task_update', 'request_scope', 'assign_task', 'request_session', 'run_task', 'todo', 'update_todo',
 ]);
 
 export function isToolMethod(method: string): boolean {
@@ -699,6 +700,19 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       '## next', String(params.next ?? ''), '', '## blocked', String(params.blocked ?? ''), '',
     ].join('\n'));
     return toolOk(id, ok('Status updated.', unread(ctx, identity), 'inbox'));
+  }
+
+  if (request.method === 'todo') {
+    const auth = requireIdentity(id, ctx);
+    if ('response' in auth) return auth.response;
+    const { identity } = auth;
+    try {
+      const body = readTodo(identity.storeDir, identity.personaId!);
+      return toolOk(id, ok(body || 'No todo note yet.', unread(ctx, identity), 'inbox'));
+    } catch (err) {
+      const code = err instanceof ArtinareyError ? err.code : 'STORE_OFFLINE';
+      return toolFail(id, code, err instanceof Error ? err.message : String(err));
+    }
   }
 
   if (request.method === 'update_todo') {

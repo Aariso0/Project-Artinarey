@@ -10,7 +10,7 @@ export type ToolInvoker = (
 export const TOOL_NAMES = [
   'check_in', 'claim_persona', 'inbox', 'read_mail',
   'send_mail', 'mark_done', 'report', 'worktrees',
-  'task_update', 'request_scope', 'assign_task', 'request_session', 'update_todo',
+  'task_update', 'request_scope', 'assign_task', 'request_session', 'todo', 'update_todo',
 ] as const;
 
 const mailKinds = [
@@ -136,6 +136,11 @@ export function createShimServer(invoke: ToolInvoker): McpServer {
       message: 'provide role or persona_id',
     }),
   }, async (params) => toMcp(await invoke('request_session', params)));
+
+  server.registerTool('todo', {
+    description: 'Read your persona todo note: what is doing, done and next.',
+    inputSchema: z.object({}),
+  }, async () => toMcp(await invoke('todo', {})));
 
   server.registerTool('update_todo', {
     description: 'Write your persona todo note with what is doing, done and next.',

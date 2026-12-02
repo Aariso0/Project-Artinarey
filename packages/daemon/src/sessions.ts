@@ -6,7 +6,7 @@ import {
   claimPersona, claimShared, createApproval, createTask, DEFAULT_SHARED_FILES, endSession,
   getAutoApprove, isProcessAlive,
   newId, pendingApproval, readApprovals, readPersona, readRoleCard, readSessions, readTasks,
-  readTodo, rehomePersona, releasePersona, releaseShared, resolveApproval, resolveIdentity,
+  rehomePersona, releasePersona, releaseShared, resolveApproval, resolveIdentity,
   riskyReasons, rollbackFailedClaim, sessionLogFile, setAutoApprove, sharedOwners, updateTask,
   type Approval, type ApprovalKind,
   type ArtinareyErrorCode, type Identity,
@@ -891,7 +891,6 @@ export class SessionSupervisor {
       const prompt = buildFirstPrompt({
         role: persona.role,
         roleCard: readRoleCard(this.rolesDir, persona.role),
-        todo: readTodo(storeDir, persona.id),
         handoff: existsSync(handoffFile) ? readFileSync(handoffFile, 'utf8').trim() : '',
         task: { id: task.id, title: task.title, scope: task.scope, body: '' },
         message: input.user_message,

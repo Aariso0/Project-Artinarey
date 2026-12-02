@@ -677,6 +677,10 @@ test('update_todo writes the claiming persona\'s note and validates before it wr
   await attach(client, s.worktrees[0]!);
   await claim(client, dev);
 
+  const empty = await client.call('todo');
+  assert.equal(empty.ok, true, JSON.stringify(empty));
+  if (empty.ok) assert.match((empty.result as { text: string }).text, /No todo note yet\./);
+
   const written = await client.call('update_todo', { body: 'Doing: the gate.\nNext: Chat.' });
   assert.equal(written.ok, true, JSON.stringify(written));
   if (written.ok) {
@@ -684,6 +688,11 @@ test('update_todo writes the claiming persona\'s note and validates before it wr
     assert.match(text, /\nunread: \d+\nnext: \S.*$/);
   }
   assert.equal(readTodo(s.project.storeDir, dev), 'Doing: the gate.\nNext: Chat.');
+  const readBack = await client.call('todo');
+  assert.equal(readBack.ok, true, JSON.stringify(readBack));
+  if (readBack.ok) {
+    assert.match((readBack.result as { text: string }).text, /Doing: the gate\.\nNext: Chat\./);
+  }
   const audit = readFileSync(join(s.project.storeDir, 'events', 'audit.jsonl'), 'utf8');
   assert.match(audit, /"type":"todo_updated"/);
   assert.match(audit, /"from":"dev-a"/);
