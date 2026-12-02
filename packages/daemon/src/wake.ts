@@ -84,6 +84,7 @@ export function readMailIds(storeDir: string, persona: WakePersona): Set<string>
 /** One entry per persona and worktree, ordered by mail arrival. */
 export class WakeQueue {
   private entries: QueueEntry[] = [];
+  private nextId = 1;
 
   enqueue(entry: Omit<QueueEntry, 'id'> & { id?: string }): QueueEntry {
     const existing = this.entries.find((row) => row.projectId === entry.projectId
@@ -94,7 +95,7 @@ export class WakeQueue {
       return existing;
     }
     const created: QueueEntry = {
-      id: entry.id ?? `wake-${this.entries.length + 1}-${entry.personaId}`,
+      id: entry.id ?? `wake-${this.nextId++}-${entry.personaId}`,
       projectId: entry.projectId,
       worktreeId: entry.worktreeId,
       personaId: entry.personaId,

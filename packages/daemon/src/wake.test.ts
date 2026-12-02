@@ -117,3 +117,26 @@ test('a move stays inside its project and keeps the other projects in order', ()
   assert.equal(queue.removeWithin('p1', first.id), true);
   assert.deepEqual(queue.forProject('p1').map((entry) => entry.personaId), ['b']);
 });
+
+
+test('wake queue ids stay unique after removal', () => {
+  const queue = new WakeQueue();
+  const first = queue.enqueue({
+    projectId: 'p1', worktreeId: 'wt-1', personaId: 'a', mailId: 'm1',
+    createdAt: '2026-12-03T10:00:00Z',
+  });
+  queue.enqueue({
+    projectId: 'p1', worktreeId: 'wt-2', personaId: 'a', mailId: 'm2',
+    createdAt: '2026-12-03T10:01:00Z',
+  });
+  assert.equal(queue.remove(first.id), true);
+  const third = queue.enqueue({
+    projectId: 'p1', worktreeId: 'wt-3', personaId: 'a', mailId: 'm3',
+    createdAt: '2026-12-03T10:02:00Z',
+  });
+  const ids = queue.forProject('p1').map((entry) => entry.id);
+  assert.equal(new Set(ids).size, ids.length, 'ids must be unique');
+  assert.notEqual(third.id, first.id);
+  assert.equal(queue.remove(third.id), true);
+  assert.equal(queue.forWorktree('wt-2').length, 1, 'other wake is untouched');
+});
