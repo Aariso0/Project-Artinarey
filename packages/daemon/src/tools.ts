@@ -589,9 +589,10 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     const personas = projectPersonas(ctx, identity.projectId);
     const me = personas.find((candidate) => candidate.id === identity.personaId);
     if (!me) return toolFail(id, 'NOT_FOUND', `unknown persona: ${identity.personaId ?? ''}`);
-    const sender = personas.find((candidate) => candidate.id === mail.fromId)
-      ?? personas.find((candidate) => candidate.name === mail.from)
-      ?? personas.find((candidate) => candidate.role === mail.from);
+    const sender = mail.fromId
+      ? personas.find((candidate) => candidate.id === mail.fromId)
+      : (personas.find((candidate) => candidate.name === mail.from)
+        ?? personas.find((candidate) => candidate.role === mail.from));
     const senior = personas.find((candidate) => candidate.role === 'senior-dev');
     let receiptStatus = 'mailed a receipt';
     if (!receiptExists(identity.storeDir, mailId, persona)) {
