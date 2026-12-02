@@ -520,6 +520,10 @@ export function detachWorktreePersonas(
   projectId: string,
   worktreeId: string,
 ): { released: boolean; unassigned: number } {
+  const owned = registry.worktrees.list(projectId).some((worktree) => worktree.id === worktreeId);
+  if (!owned) {
+    throw new ArtinareyError('NOT_FOUND', `worktree ${worktreeId} is not in project ${projectId}`);
+  }
   const released = releaseWorktreeForce(registry, storeDir, worktreeId);
   let unassigned = 0;
   for (const persona of registry.personas.list(projectId)) {
