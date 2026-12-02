@@ -501,3 +501,25 @@ export function releaseWorktreeForce(
   });
   return true;
 }
+
+/** Worktree removal: nothing may keep pointing at an unregistered worktree. */
+export function detachWorktreePersonas(
+  registry: Registry,
+  storeDir: string,
+  projectId: string,
+  worktreeId: string,
+): { released: boolean; unassigned: number } {
+  const released = releaseWorktreeForce(registry, storeDir, worktreeId);
+  let unassigned = 0;
+  for (const persona of registry.personas.list(projectId)) {
+    const state = readPersona(storeDir, persona.id);
+    if (state.home_worktree_id === worktreeId) {
+      writePersona(storeDir, persona.id, { ...state, home_worktree_id: null });
+      audit(storeDir, {
+        type: 'persona_unassigned', persona_id: persona.id, worktree_id: worktreeId,
+      });
+      unassigned += 1;
+    }
+  }
+  return { released, unassigned };
+}
