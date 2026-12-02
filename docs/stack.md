@@ -27,8 +27,8 @@
 
 ## GUI dependencies
 
-- React: `19.3.3` (`package.json`).
-- React DOM: `19.3.0` (`package.json`).
+- React: `19.3.1` (`apps/gui/package.json`).
+- React DOM: `19.3.1` (`apps/gui/package.json`).
 - @types/react: `19.3.3` (`package.json`).
 - @types/react-dom: `19.3.0` (`package.json`).
 - @types/node: `^26.6.11` (`package.json`).
