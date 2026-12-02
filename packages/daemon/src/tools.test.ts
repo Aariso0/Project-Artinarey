@@ -109,6 +109,11 @@ function seedMail(s: ReturnType<typeof setup>, mail: {
   in_reply_to?: string;
   body?: string;
 }): void {
+  const personas = s.registry.personas.list(s.project.id);
+  const resolve = (value: string): string => {
+    if (value === 'user') return 'user';
+    return personas.find((p) => p.id === value || p.name === value || p.role === value)?.id ?? value;
+  };
   const file = join(s.project.storeDir, 'mail', '2026', '11', `${mail.id}.md`);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, serializeMail({
@@ -116,12 +121,12 @@ function seedMail(s: ReturnType<typeof setup>, mail: {
     thread: mail.id,
     in_reply_to: mail.in_reply_to ?? '',
     from: mail.from,
-    from_id: mail.from,
+    from_id: resolve(mail.from),
     to: mail.to,
-    to_ids: [],
+    to_ids: mail.to.map(resolve),
     to_roles: [],
     cc: mail.cc ?? [],
-    cc_ids: [],
+    cc_ids: (mail.cc ?? []).map(resolve),
     cc_roles: [],
     subject: mail.subject,
     kind: mail.kind,

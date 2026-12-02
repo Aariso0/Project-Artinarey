@@ -765,12 +765,14 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       });
       claimShared(identity.storeDir, taskId, scope);
     }
+    let taskMailId: string | undefined;
     if (!taskMailExists(identity.storeDir, taskId!)) {
       try {
-        await sendMail(identity.storeDir, {
+        const record = await sendMail(identity.storeDir, {
           from: personaRef(ctx, identity).name, to: [persona.name], subject: `Task: ${title}`,
           kind: 'task', action: body, body, in_reply_to: taskId,
         }, mailContext(ctx, identity));
+        taskMailId = record.id;
       } catch (err) {
         const e = err as { code?: ArtinareyErrorCode; message?: string };
         const code = e.code === 'MAIL_PARTIAL' ? 'MAIL_PARTIAL' : 'MAIL_REJECTED';
@@ -781,6 +783,13 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       buildIndex(indexFile(ctx, identity.projectId), identity.storeDir);
     } catch (err) {
       return taskFail(id, 'INDEX_ERROR', (err as Error).message, taskId!);
+    }
+    if (taskMailId) {
+      try {
+        await ctx.supervisor?.notifyMail(identity.projectId, taskMailId);
+      } catch (err) {
+        console.error(`wake for ${taskMailId} failed: ${(err as Error).message ?? String(err)}`);
+      }
     }
     return toolOk(id, ok(`Assigned ${taskId} to ${persona.role}.`, unread(ctx, identity), 'inbox'));
   }
@@ -807,16 +816,25 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       const e = err as { code?: ArtinareyErrorCode; message?: string };
       return toolFail(id, e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
     }
+    let requestMailId: string | undefined;
     try {
-      await sendMail(identity.storeDir, {
+      const record = await sendMail(identity.storeDir, {
         from: personaRef(ctx, identity).name, to: ['senior-dev'], subject: `Scope request: ${task.title}`,
         kind: 'question', action: `approve scope for ${taskId}`,
         body: `Task ${taskId} requests: ${added.join(', ')}\nReason: ${reason}`,
         in_reply_to: taskId,
       }, mailContext(ctx, identity));
+      requestMailId = record.id;
       buildIndex(indexFile(ctx, identity.projectId), identity.storeDir);
     } catch (err) {
       return toolFail(id, 'MAIL_REJECTED', (err as Error).message);
+    }
+    if (requestMailId) {
+      try {
+        await ctx.supervisor?.notifyMail(identity.projectId, requestMailId);
+      } catch (err) {
+        console.error(`wake for ${requestMailId} failed: ${(err as Error).message ?? String(err)}`);
+      }
     }
     return toolOk(id, ok(`Scope request for ${taskId} sent to the senior dev.`,
       unread(ctx, identity), 'inbox'));
