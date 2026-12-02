@@ -47,13 +47,13 @@ export function isRead(storeDir: string, persona: PersonaRef, mailId: string): b
 
 export function addressedTo(mail: IndexedMail, persona: PersonaRef): boolean {
   const ids = [...mail.toIds, ...mail.ccIds].filter(Boolean);
-  if (ids.length > 0) return ids.includes(persona.id);
+  if (ids.length > 0) return persona.id ? ids.includes(persona.id) : false;
   const keys = new Set(personaKeys(persona));
   return [...mail.to, ...mail.cc].some((value) => keys.has(value));
 }
 
 export function sentBy(mail: IndexedMail, persona: PersonaRef): boolean {
-  if (mail.fromId) return mail.fromId === persona.id;
+  if (mail.fromId) return persona.id ? mail.fromId === persona.id : false;
   const keys = new Set(personaKeys(persona));
   return keys.has(mail.from);
 }
