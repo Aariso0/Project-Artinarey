@@ -1398,7 +1398,10 @@ export class SessionSupervisor {
     // The worktree is free: park whoever still holds its session or its binding.
     const running = this.sessions(projectId)
       .find((session) => session.status === 'running' && session.worktreeId === worktree.id);
-    if (running && running.personaId !== persona.id) {
+    if (running && running.personaId === persona.id) {
+      return this.promptRunningSession(projectId, running);
+    }
+    if (running) {
       await this.parkSession(projectId, running);
     }
     const bound = this.registry.bindings.forWorktree(worktree.id);
