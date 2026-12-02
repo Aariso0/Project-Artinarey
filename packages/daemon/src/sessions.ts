@@ -1091,7 +1091,9 @@ export class SessionSupervisor {
     if (enabled) return;
     for (const project of this.registry.projects.list()) {
       if (!this.registry.worktrees.list(project.id).some((wt) => wt.id === worktreeId)) continue;
-      void this.processQueue(worktreeId);
+      void this.processQueue(worktreeId).catch((err) => {
+        console.error(`wake queue for ${worktreeId} failed: ${(err as Error).message ?? String(err)}`);
+      });
     }
   }
 
@@ -1380,6 +1382,8 @@ export class SessionSupervisor {
       if (!entry) return;
       const started = await this.startWake(entry);
       if (started) this.wakeQueue.remove(entry.id);
+    } catch (err) {
+      console.error(`wake queue for ${worktreeId} failed: ${(err as Error).message ?? String(err)}`);
     } finally {
       this.processingWorktrees.delete(worktreeId);
     }
