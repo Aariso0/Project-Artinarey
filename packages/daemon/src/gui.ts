@@ -907,8 +907,14 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const project = knownProject(ctx, params.projectId);
         const mailId = str(params.mailId);
         if (!mailId) throw new ArtinareyError('INVALID_INPUT', 'mailDelete needs a mail');
-        deleteMail(project.storeDir, mailId);
-        buildIndex(join(ctx.paths.cacheRoot, project.id, 'index.sqlite'), project.storeDir);
+        const indexFile = join(ctx.paths.cacheRoot, project.id, 'index.sqlite');
+        try {
+          deleteMail(project.storeDir, mailId);
+        } catch (err) {
+          try { buildIndex(indexFile, project.storeDir); } catch { /* keep original */ }
+          throw err;
+        }
+        buildIndex(indexFile, project.storeDir);
         return ok(request.id, { id: mailId, deleted: true });
       }
       case 'gui.mailEdit': {
@@ -921,8 +927,14 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
           ...(subject ? { subject } : {}),
           ...(body ? { body } : {}),
         };
-        editMail(project.storeDir, mailId, changes);
-        buildIndex(join(ctx.paths.cacheRoot, project.id, 'index.sqlite'), project.storeDir);
+        const indexFile = join(ctx.paths.cacheRoot, project.id, 'index.sqlite');
+        try {
+          editMail(project.storeDir, mailId, changes);
+        } catch (err) {
+          try { buildIndex(indexFile, project.storeDir); } catch { /* keep original */ }
+          throw err;
+        }
+        buildIndex(indexFile, project.storeDir);
         return ok(request.id, { id: mailId, edited: true });
       }
       case 'gui.chat': {
