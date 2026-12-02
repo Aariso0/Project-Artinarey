@@ -680,6 +680,11 @@ export function AppView({
     },
     reconnect: onReconnect,
     newSession: () => {
+      if (section === 'chat') {
+        const target = snapshots.agents.find((agent) => agent.role === chatRole);
+        if (target) agentHandlers.newSession(target.id);
+        return;
+      }
       if (selectedAgent) agentHandlers.newSession(selectedAgent.id);
     },
     toggleRead: () => {
@@ -697,6 +702,7 @@ export function AppView({
     },
   }, () => modalOpen), [
     modalOpen, onSection, onReconnect, agentHandlers, mailHandlers, selectedAgent, selectedMail,
+    section, chatRole, snapshots.agents,
   ]);
 
   useEffect(() => {
