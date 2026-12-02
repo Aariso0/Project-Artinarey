@@ -720,7 +720,7 @@ export function AppView({
     }
   }
 
-  async function startChatSession(id: string, role: string, confirm: boolean): Promise<boolean> {
+  async function startChatSession(id: string, role: string, confirm: boolean): Promise<'ok' | 'needs_confirmation'> {
     const generation = chatProjectGeneration.current;
     setChatBusy(true);
     try {
@@ -730,11 +730,11 @@ export function AppView({
         await reloadChatThread(id, role);
       }
       onRefresh();
-      return true;
+      return 'ok';
     } catch (err) {
       const typed = typedError(err);
-      if (typed.code !== 'NEEDS_CONFIRMATION') onActionError(typed);
-      return false;
+      if (typed.code === 'NEEDS_CONFIRMATION') return 'needs_confirmation';
+      throw typed;
     } finally {
       setChatBusy(false);
     }
@@ -742,19 +742,21 @@ export function AppView({
 
   async function newChatSession(role: string): Promise<boolean> {
     if (!projectId || !role) return false;
-    if (chatThreadState.thinking) {
-      return requestConfirmation(
-        'chat-restart', role,
-        () => startChatSession(projectId, role, true),
-        'New session started.',
-      );
+    const confirmedRestart = async () => {
+      const result = await startChatSession(projectId, role, true);
+      if (result !== 'ok') throw { code: 'NEEDS_CONFIRMATION', message: 'Session still busy; confirm restart again.' };
+    };
+    try {
+      if (chatThreadState.thinking) {
+        return requestConfirmation('chat-restart', role, confirmedRestart, 'New session started.');
+      }
+      const result = await startChatSession(projectId, role, false);
+      if (result === 'ok') return true;
+      return requestConfirmation('chat-restart', role, confirmedRestart, 'New session started.');
+    } catch (err) {
+      onActionError(typedError(err));
+      return false;
     }
-    if (await startChatSession(projectId, role, false)) return true;
-    return requestConfirmation(
-      'chat-restart', role,
-      () => startChatSession(projectId, role, true),
-      'New session started.',
-    );
   }
 
   const tabs: TabItem[] = [
