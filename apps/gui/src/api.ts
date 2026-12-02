@@ -265,6 +265,6 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     mailRead: (projectId, mailId, read, personaId) =>
       get('mailRead', { projectId, mailId, read, ...(personaId ? { personaId } : {}) }),
     mailDelete: (projectId, mailId) => get('mailDelete', { projectId, mailId }),
-    mailEdit: (projectId, mailId, changes) => get('mailEdit', { projectId, mailId, changes }),
+    mailEdit: (projectId, mailId, changes) => get('mailEdit', { projectId, mailId, ...changes }),
   };
 }

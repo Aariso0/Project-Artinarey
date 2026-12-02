@@ -408,7 +408,7 @@ test('createApi invokes only the daemon_call command for every feature', async (
     { command: 'daemon_call', args: { method: 'gui.agentNewSession', params: { projectId: 'project-1', personaId: 'agent-1' } } },
     { command: 'daemon_call', args: { method: 'gui.mailRead', params: { projectId: 'project-1', mailId: 'mail-1', read: true, personaId: 'agent-1' } } },
     { command: 'daemon_call', args: { method: 'gui.mailDelete', params: { projectId: 'project-1', mailId: 'mail-1' } } },
-    { command: 'daemon_call', args: { method: 'gui.mailEdit', params: { projectId: 'project-1', mailId: 'mail-1', changes: { subject: 'New subject', body: 'New body' } } } },
+    { command: 'daemon_call', args: { method: 'gui.mailEdit', params: { projectId: 'project-1', mailId: 'mail-1', subject: 'New subject', body: 'New body' } } },
   ]);
 });
 
