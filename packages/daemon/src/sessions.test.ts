@@ -951,6 +951,43 @@ test('a restarted Chat stops a busy session only after confirmation and keeps it
   }
 });
 
+test('a stopped Chat releases the worktree binding its session created', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+    const worktreeId = started.session.worktreeId;
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, s.devs[0]);
+
+    const stopped = await s.supervisor.stopSession(started.session.id);
+    assert.equal(stopped, true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId), undefined);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a stopped session keeps a binding it did not create', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const personaId = s.devs[0]!;
+    const worktreeId = s.worktreeIds[1]!;
+    s.registry.bindings.bind(personaId, worktreeId);
+    const started = await s.supervisor.startForUser(s.project.id, personaId, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+
+    const stopped = await s.supervisor.stopSession(started.session.id);
+    assert.equal(stopped, true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, personaId);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('each Chat first prompt gets its own msg_ id', async () => {
   async function startInFreshProject(): Promise<string | undefined> {
     const s = setup(2);

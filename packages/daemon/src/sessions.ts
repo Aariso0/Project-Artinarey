@@ -6,8 +6,9 @@ import {
   claimPersona, claimShared, createApproval, createTask, DEFAULT_SHARED_FILES, endSession,
   getAutoApprove, isProcessAlive,
   newId, pendingApproval, readApprovals, readPersona, readRoleCard, readSessions, readTasks,
-  readTodo, rehomePersona, releaseShared, resolveApproval, resolveIdentity, riskyReasons,
-  rollbackFailedClaim, sessionLogFile, setAutoApprove, sharedOwners, updateTask, type Approval, type ApprovalKind,
+  readTodo, rehomePersona, releasePersona, releaseShared, resolveApproval, resolveIdentity,
+  riskyReasons, rollbackFailedClaim, sessionLogFile, setAutoApprove, sharedOwners, updateTask,
+  type Approval, type ApprovalKind,
   type ArtinareyErrorCode, type Identity,
   type Registry, type SessionSummary, type Task, type XdgPaths,
 } from '@artinarey/core';
@@ -1009,7 +1010,29 @@ export class SessionSupervisor {
         this.dropPersona(held);
         this.heldBySession.delete(id);
       }
+      this.releaseSessionBinding(session, id);
     }
     return true;
+  }
+
+  /**
+   * A stopped session releases the worktree binding its launch created, like the
+   * CLI run does on exit. A binding that predated the session stays.
+   */
+  private releaseSessionBinding(session: SessionSummary, sessionId: string): void {
+    const personaId = session.personaId;
+    const worktreeId = session.worktreeId;
+    if (!personaId || !worktreeId) return;
+    const rows = this.registry.sessions.list(session.projectId)
+      .filter((row) => row.worktreeId === worktreeId && row.personaId === personaId);
+    if (!rows.some((row) => row.createdBinding)) return;
+    if (rows.some((row) => row.id !== sessionId && !row.endedAt)) return;
+    const bound = this.registry.bindings.forWorktree(worktreeId);
+    if (!bound || bound.id !== personaId) return;
+    try {
+      releasePersona(this.registry, this.storeOf(session.projectId), personaId);
+    } catch {
+      // A failed release must not fail the stop; the worktree guard still protects it.
+    }
   }
 }
