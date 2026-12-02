@@ -368,11 +368,18 @@ export class SessionSupervisor {
   private startLockPolling(): void {
     if (this.lockPollStarted) return;
     this.lockPollStarted = true;
+    this.scheduleLockPoll();
+  }
+
+  private scheduleLockPoll(): void {
     const handle = this.timers.set(() => {
-      void this.pollLocks().catch(() => {
-        // The next poll retries; a failing poll never clears a lock.
-      });
-      this.startLockPolling();
+      void this.pollLocks()
+        .catch(() => {
+          // The next poll retries; a failing poll never clears a lock.
+        })
+        .finally(() => {
+          this.scheduleLockPoll();
+        });
     }, LOCK_POLL_INTERVAL_MS);
     if (this.timers === defaultTimers) (handle as NodeJS.Timeout).unref();
   }
