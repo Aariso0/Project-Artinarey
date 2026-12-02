@@ -58,11 +58,13 @@ function resolvePersona(registry: RegistryHandle, projectId: string, token: stri
 }
 
 function resolveWorktree(registry: RegistryHandle, token: string): Resolution {
-  const matches = registry.projects.list()
-    .flatMap((project) => registry.worktrees.list(project.id))
-    .filter((worktree) => worktree.id === token || worktree.path === token
-      || basename(worktree.path) === token || worktree.branch === token
-      || worktree.branch === `artinarey/${token}`);
+  const worktrees = registry.projects.list()
+    .flatMap((project) => registry.worktrees.list(project.id));
+  const exact = worktrees.find((worktree) => worktree.id === token);
+  if (exact) return { id: exact.id };
+  const matches = worktrees.filter((worktree) => worktree.path === token
+    || basename(worktree.path) === token || worktree.branch === token
+    || worktree.branch === `artinarey/${token}`);
   if (matches.length > 1) return { error: `ambiguous worktree: ${token}` };
   return { id: matches[0]?.id };
 }
