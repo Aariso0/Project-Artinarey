@@ -677,17 +677,51 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const project = knownProject(ctx, params.projectId);
         const worktreeId = str(params.worktreeId);
         if (!worktreeId) throw new ArtinareyError('INVALID_INPUT', 'removeWorktree needs a worktree');
+        const bound = ctx.registry.bindings.forWorktree(worktreeId);
+        const homed = ctx.registry.personas.list(project.id)
+          .filter((p) => readPersona(project.storeDir, p.id).home_worktree_id === worktreeId)
+          .map((p) => p.id);
         await stopRunningSessions(ctx, project.id, worktreeId);
         detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
-        return ok(request.id, unregisterWorktree(ctx.registry, project.id, worktreeId));
+        try {
+          return ok(request.id, unregisterWorktree(ctx.registry, project.id, worktreeId));
+        } catch (err) {
+          for (const personaId of homed) {
+            try {
+              const state = readPersona(project.storeDir, personaId);
+              writePersona(project.storeDir, personaId, { ...state, home_worktree_id: worktreeId });
+            } catch { /* best effort */ }
+          }
+          if (bound && !ctx.registry.bindings.forWorktree(worktreeId)) {
+            try { ctx.registry.bindings.bind(bound.id, worktreeId); } catch { /* best effort */ }
+          }
+          throw err;
+        }
       }
       case 'gui.deleteWorktree': {
         const project = knownProject(ctx, params.projectId);
         const worktreeId = str(params.worktreeId);
         if (!worktreeId) throw new ArtinareyError('INVALID_INPUT', 'deleteWorktree needs a worktree');
+        const bound = ctx.registry.bindings.forWorktree(worktreeId);
+        const homed = ctx.registry.personas.list(project.id)
+          .filter((p) => readPersona(project.storeDir, p.id).home_worktree_id === worktreeId)
+          .map((p) => p.id);
         await stopRunningSessions(ctx, project.id, worktreeId);
         detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
-        return ok(request.id, removeWorktree(ctx.registry, project.id, worktreeId));
+        try {
+          return ok(request.id, removeWorktree(ctx.registry, project.id, worktreeId));
+        } catch (err) {
+          for (const personaId of homed) {
+            try {
+              const state = readPersona(project.storeDir, personaId);
+              writePersona(project.storeDir, personaId, { ...state, home_worktree_id: worktreeId });
+            } catch { /* best effort */ }
+          }
+          if (bound && !ctx.registry.bindings.forWorktree(worktreeId)) {
+            try { ctx.registry.bindings.bind(bound.id, worktreeId); } catch { /* best effort */ }
+          }
+          throw err;
+        }
       }
       case 'gui.removeProject': {
         const project = knownProject(ctx, params.projectId);
