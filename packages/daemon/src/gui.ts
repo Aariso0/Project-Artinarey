@@ -345,7 +345,7 @@ async function stopRunningSessions(
   const sessions = sessionsOf(ctx.supervisor, ctx, projectId)
     .filter((session) => session.status === 'running'
       && (!worktreeId || session.worktreeId === worktreeId));
-  for (const session of sessions) await ctx.supervisor.stopSession(session.id);
+  for (const session of sessions) await ctx.supervisor.hardStopSession(session.id);
 }
 
 function limitOf(value: unknown): number {
