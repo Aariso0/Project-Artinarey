@@ -334,6 +334,7 @@ type Confirmation = {
   label: string;
   action: () => Promise<unknown>;
   success: string;
+  refresh?: boolean;
 };
 
 export type ConfirmationKind =
@@ -597,12 +598,12 @@ export function AppView({
     setChatFocusSignal(consumeChatFocusSignal);
   }, []);
 
-  async function run(action: () => Promise<unknown>, success?: string) {
+  async function run(action: () => Promise<unknown>, success?: string, opts?: { refresh?: boolean }) {
     setBusy(true);
     try {
       await action();
       if (success) onNotice(success);
-      onRefresh();
+      if (opts?.refresh !== false) onRefresh();
     } catch (err) {
       const typed = typedError(err);
       const found = parseBlocker(typed);
@@ -639,10 +640,11 @@ export function AppView({
     name: string,
     action: () => Promise<unknown>,
     success: string,
+    opts?: { refresh?: boolean },
   ): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       confirmationResolve.current = resolve;
-      setConfirmation({ ...confirmationCopy(kind, name), action, success });
+      setConfirmation({ ...confirmationCopy(kind, name), action, success, refresh: opts?.refresh });
     });
   }
 
@@ -911,16 +913,34 @@ export function AppView({
                     busy={busy}
                     onRemove={(id) => {
                       const name = snapshots.projects.find((row) => row.id === id)?.name ?? id;
+                      const removingSelected = id === projectId;
                       void requestConfirmation(
                         'project-remove', name,
-                        () => api.removeProject(id), `Project ${name} removed.`,
+                        async () => {
+                          await api.removeProject(id);
+                          if (removingSelected) {
+                            const next = snapshots.projects.find((row) => row.id !== id);
+                            onChooseProject(next?.id ?? '');
+                          }
+                        },
+                        `Project ${name} removed.`,
+                        removingSelected ? { refresh: false } : undefined,
                       );
                     }}
                     onDelete={(id) => {
                       const name = snapshots.projects.find((row) => row.id === id)?.name ?? id;
+                      const removingSelected = id === projectId;
                       void requestConfirmation(
                         'project-delete', name,
-                        () => api.deleteProject(id), `Project ${name} deleted.`,
+                        async () => {
+                          await api.deleteProject(id);
+                          if (removingSelected) {
+                            const next = snapshots.projects.find((row) => row.id !== id);
+                            onChooseProject(next?.id ?? '');
+                          }
+                        },
+                        `Project ${name} deleted.`,
+                        removingSelected ? { refresh: false } : undefined,
                       );
                     }}
                   />
@@ -1129,8 +1149,9 @@ export function AppView({
               onClick={() => {
                 const action = confirmation?.action;
                 const success = confirmation?.success;
+                const refresh = confirmation?.refresh;
                 finishConfirmation(true);
-                if (action) void run(() => action(), success);
+                if (action) void run(() => action(), success, { refresh });
               }}
             >{confirmation?.label ?? 'Confirm'}</Button>
           </>
