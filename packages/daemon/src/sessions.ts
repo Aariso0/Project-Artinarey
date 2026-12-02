@@ -6,7 +6,7 @@ import {
   buildFirstPrompt,
   claimPersona, claimShared, createApproval, createTask, DEFAULT_SHARED_FILES, endSession,
   getAutoApprove, getMasterLock, isProcessAlive,
-  newId, pendingApproval, queryMail, readApprovals, readPersona, readRoleCard, readSessions,
+  newId, pendingApproval, queryMail, readApprovals, readPersona, readRoleCard, readSessions, writePersona,
   readTasks, rehomePersona, releasePersona, releaseShared, resolveApproval, resolveIdentity,
   riskyReasons, rollbackFailedClaim, sessionLogFile, setAutoApprove, setMasterLock, sharedOwners,
   updateTask,
@@ -693,25 +693,23 @@ export class SessionSupervisor {
       return fail('NOT_FOUND', `unknown persona: ${personaId}`);
     }
     const worktrees = this.registry.worktrees.list(projectId);
+    const previousHome = readPersona(storeDir, personaId).home_worktree_id;
+    let targetHome = previousHome;
     if (preferredWorktreeId) {
       if (!worktrees.some((wt) => wt.id === preferredWorktreeId)) {
         return fail('NOT_FOUND', `unknown worktree: ${preferredWorktreeId}`);
       }
-      const rehomed = rehomePersona(this.registry, storeDir, personaId, preferredWorktreeId);
-      if (!rehomed.ok) return fail(rehomed.code, rehomed.message);
+      targetHome = preferredWorktreeId;
     }
-    let home = readPersona(storeDir, personaId).home_worktree_id;
-    if (!home) {
+    if (!targetHome) {
       // A persona created in the window has no home yet. Give its first Chat a
       // worktree that is both unbound and free of another persona's pending work.
       const free = worktrees.find((wt) => !this.registry.bindings.forWorktree(wt.id)
         && !readTasks(storeDir).some((task) => task.worktreeId === wt.id && task.status !== 'done'));
       if (!free) return fail('NOT_FOUND', `no free worktree for ${persona.role}'s first Chat`);
-      const rehomed = rehomePersona(this.registry, storeDir, personaId, free.id);
-      if (!rehomed.ok) return fail(rehomed.code, rehomed.message);
-      home = free.id;
+      targetHome = free.id;
     }
-    const worktree = worktrees.find((wt) => wt.id === home);
+    const worktree = worktrees.find((wt) => wt.id === targetHome);
     if (!worktree) return fail('NOT_FOUND', 'the persona home worktree is not registered');
     if (this.masterBlocks(projectId, worktree.id, personaId)) {
       return fail('DIRECTORY_BUSY',
@@ -723,6 +721,20 @@ export class SessionSupervisor {
     if (occupied && occupied.id !== personaId) {
       return fail('DIRECTORY_BUSY',
         `${worktree.path} is bound to ${occupied.role}; stop or release it first`);
+    }
+
+    let didRehome = false;
+    const restoreHome = (): void => {
+      if (!didRehome) return;
+      try {
+        if (previousHome) rehomePersona(this.registry, storeDir, personaId, previousHome);
+        else writePersona(storeDir, personaId, { ...readPersona(storeDir, personaId), home_worktree_id: null });
+      } catch { /* keep the original failure */ }
+    };
+    if (targetHome !== previousHome) {
+      const rehomed = rehomePersona(this.registry, storeDir, personaId, targetHome);
+      if (!rehomed.ok) return fail(rehomed.code, rehomed.message);
+      didRehome = true;
     }
 
     const caller: Identity = {
@@ -745,6 +757,7 @@ export class SessionSupervisor {
     } catch (err) {
       // A task created before a failed claim must not block every later Chat.
       try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* keep the original error */ }
+      restoreHome();
       const e = err as { code?: ArtinareyErrorCode; message?: string };
       return fail(e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
     }
@@ -761,11 +774,13 @@ export class SessionSupervisor {
       // A launch that rejects before it creates a session still owns its Chat
       // task. Keep the original failure while releasing that lease.
       try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* original error wins */ }
+      restoreHome();
       throw err;
     }
     if (!result.ok && !result.approvalId) {
       // Nothing launched: settle unless an approval or a live vendor session owns the task.
       this.settleChatTask(storeDir, projectId, taskId);
+      restoreHome();
     }
     return result;
   }
