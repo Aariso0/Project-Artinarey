@@ -512,6 +512,15 @@ export function AppView({
   const [tab, setTab] = useState<TabValue>(initialTab);
   const [repliesByRole, setRepliesByRole] = useState<ChatRepliesByRole>({});
   const [chatBusy, setChatBusy] = useState(false);
+  const chatBusyCount = useRef(0);
+  const beginChatBusy = useCallback(() => {
+    chatBusyCount.current += 1;
+    setChatBusy(true);
+  }, []);
+  const endChatBusy = useCallback(() => {
+    chatBusyCount.current = Math.max(0, chatBusyCount.current - 1);
+    if (chatBusyCount.current === 0) setChatBusy(false);
+  }, []);
   const [chatFocusSignal, setChatFocusSignal] = useState(0);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
@@ -724,7 +733,7 @@ export function AppView({
 
   async function startChatSession(id: string, role: string, confirm: boolean): Promise<'ok' | 'needs_confirmation'> {
     const generation = chatProjectGeneration.current;
-    setChatBusy(true);
+    beginChatBusy();
     try {
       const reply = await api.chatNewSession(id, role, confirm);
       if (chatProjectGeneration.current === generation) {
@@ -738,12 +747,16 @@ export function AppView({
       if (typed.code === 'NEEDS_CONFIRMATION') return 'needs_confirmation';
       throw typed;
     } finally {
-      setChatBusy(false);
+      endChatBusy();
     }
   }
 
   async function newChatSession(role: string): Promise<boolean> {
     if (!projectId || !role) return false;
+    if (chatBusy) {
+      onNotice('Wait for the current chat request to finish before starting a new session.');
+      return false;
+    }
     const confirmedRestart = async () => {
       const result = await startChatSession(projectId, role, true);
       if (result !== 'ok') throw { code: 'NEEDS_CONFIRMATION', message: 'Session still busy; confirm restart again.' };
@@ -998,7 +1011,7 @@ export function AppView({
                   onNewSession={(role) => newChatSession(role)}
                   onSend={async (message, role) => {
                     const generation = chatProjectGeneration.current;
-                    setChatBusy(true);
+                    beginChatBusy();
                     try {
                       return await sendChatToPersona({
                         api,
@@ -1025,7 +1038,7 @@ export function AppView({
                         onDelivered: onRefresh,
                       });
                     } finally {
-                      setChatBusy(false);
+                      endChatBusy();
                     }
                   }}
                 />
