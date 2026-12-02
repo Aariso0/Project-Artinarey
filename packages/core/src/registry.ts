@@ -85,7 +85,7 @@ const SCHEMA = `
     name TEXT NOT NULL,
     vendor TEXT,
     last_vendor_session_id TEXT,
-    UNIQUE(project_id, role)
+    UNIQUE(project_id, name)
   );
   CREATE TABLE IF NOT EXISTS bindings (
     persona_id TEXT PRIMARY KEY REFERENCES personas(id),
@@ -167,6 +167,18 @@ function toMove(r: MoveRow): MoveEvent {
   };
 }
 
+function personaWrite(action: () => void, name: string): void {
+  try {
+    action();
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+      throw new ArtinareyError('INVALID_INPUT', `persona name already taken: ${name}`);
+    }
+    throw err;
+  }
+}
+
 export type Registry = {
   projects: {
     create(input: ProjectInput): Project;
@@ -187,6 +199,7 @@ export type Registry = {
     list(projectId: string): Persona[];
     /** Records the vendor session id from a daemon-launched session. */
     setVendor(id: string, vendor: string, vendorSessionId: string): void;
+    rename(id: string, name: string): void;
     delete(id: string): void;
   };
   bindings: {
@@ -227,6 +240,31 @@ export function openRegistry(file: string): Registry {
   const sessionColumns = db.pragma('table_info(sessions)') as Array<{ name: string }>;
   if (!sessionColumns.some((column) => column.name === 'created_binding')) {
     db.exec('ALTER TABLE sessions ADD COLUMN created_binding INTEGER NOT NULL DEFAULT 0');
+  }
+  const personaSchema = db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'personas'",
+  ).get() as { sql: string } | undefined;
+  if (personaSchema && /UNIQUE\s*\(\s*project_id\s*,\s*role\s*\)/i.test(personaSchema.sql)) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.exec(`
+        CREATE TABLE personas_unique_name (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id),
+          role TEXT NOT NULL,
+          name TEXT NOT NULL,
+          vendor TEXT,
+          last_vendor_session_id TEXT,
+          UNIQUE(project_id, name)
+        );
+        INSERT INTO personas_unique_name (id, project_id, role, name, vendor, last_vendor_session_id)
+          SELECT id, project_id, role, name, vendor, last_vendor_session_id FROM personas;
+        DROP TABLE personas;
+        ALTER TABLE personas_unique_name RENAME TO personas;
+      `);
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
   }
 
   return {
@@ -276,9 +314,11 @@ export function openRegistry(file: string): Registry {
     personas: {
       create(input) {
         const id = newId();
-        db.prepare(`INSERT INTO personas (id, project_id, role, name, vendor, last_vendor_session_id)
-                    VALUES (?, ?, ?, ?, ?, ?)`)
-          .run(id, input.projectId, input.role, input.name, input.vendor ?? null, input.lastVendorSessionId ?? null);
+        personaWrite(() => {
+          db.prepare(`INSERT INTO personas (id, project_id, role, name, vendor, last_vendor_session_id)
+                      VALUES (?, ?, ?, ?, ?, ?)`)
+            .run(id, input.projectId, input.role, input.name, input.vendor ?? null, input.lastVendorSessionId ?? null);
+        }, input.name);
         return toPersona(db.prepare('SELECT * FROM personas WHERE id = ?').get(id) as PersonaRow);
       },
       get(id) {
@@ -292,6 +332,12 @@ export function openRegistry(file: string): Registry {
       setVendor(id, vendor, vendorSessionId) {
         db.prepare(`UPDATE personas SET vendor = ?, last_vendor_session_id = ? WHERE id = ?`)
           .run(vendor, vendorSessionId, id);
+      },
+      rename(id, name) {
+        personaWrite(() => {
+          const result = db.prepare('UPDATE personas SET name = ? WHERE id = ?').run(name, id);
+          if (result.changes === 0) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${id}`);
+        }, name);
       },
       delete(id) {
         db.prepare('DELETE FROM personas WHERE id = ?').run(id);

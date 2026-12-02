@@ -6,8 +6,13 @@ export type IndexedMail = {
   id: string;
   thread: string;
   from: string;
+  fromId: string;
   to: string[];
+  toIds: string[];
+  toRoles: string[];
   cc: string[];
+  ccIds: string[];
+  ccRoles: string[];
   subject: string;
   kind: string;
   createdAt: string;
@@ -100,26 +105,44 @@ export function buildIndex(indexFile: string, storeDir: string): IndexReport {
       id TEXT PRIMARY KEY,
       thread TEXT NOT NULL,
       from_id TEXT NOT NULL,
+      from_name TEXT NOT NULL DEFAULT '',
       to_json TEXT NOT NULL,
+      to_ids_json TEXT NOT NULL DEFAULT '[]',
+      to_roles_json TEXT NOT NULL DEFAULT '[]',
       cc_json TEXT NOT NULL DEFAULT '[]',
+      cc_ids_json TEXT NOT NULL DEFAULT '[]',
+      cc_roles_json TEXT NOT NULL DEFAULT '[]',
       subject TEXT NOT NULL,
       kind TEXT NOT NULL,
       created_at TEXT NOT NULL,
       file TEXT NOT NULL
     )`);
     const columns = db.pragma('table_info(mail)') as Array<{ name: string }>;
-    if (!columns.some((column) => column.name === 'cc_json')) {
-      db.exec("ALTER TABLE mail ADD COLUMN cc_json TEXT NOT NULL DEFAULT '[]'");
+    const added: Array<[string, string]> = [
+      ['from_name', "ALTER TABLE mail ADD COLUMN from_name TEXT NOT NULL DEFAULT ''"],
+      ['to_ids_json', "ALTER TABLE mail ADD COLUMN to_ids_json TEXT NOT NULL DEFAULT '[]'"],
+      ['to_roles_json', "ALTER TABLE mail ADD COLUMN to_roles_json TEXT NOT NULL DEFAULT '[]'"],
+      ['cc_json', "ALTER TABLE mail ADD COLUMN cc_json TEXT NOT NULL DEFAULT '[]'"],
+      ['cc_ids_json', "ALTER TABLE mail ADD COLUMN cc_ids_json TEXT NOT NULL DEFAULT '[]'"],
+      ['cc_roles_json', "ALTER TABLE mail ADD COLUMN cc_roles_json TEXT NOT NULL DEFAULT '[]'"],
+    ];
+    for (const [name, statement] of added) {
+      if (!columns.some((column) => column.name === name)) db.exec(statement);
     }
 
     // The delete and every insert stand or fall together: a failed read must not
     // leave the index empty or half rebuilt.
     const rebuild = db.transaction((): IndexReport => {
       db.prepare('DELETE FROM mail').run();
-      const insert = db.prepare(`INSERT INTO mail (id, thread, from_id, to_json, cc_json, subject, kind, created_at, file)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      const insert = db.prepare(`INSERT INTO mail
+        (id, thread, from_id, from_name, to_json, to_ids_json, to_roles_json,
+         cc_json, cc_ids_json, cc_roles_json, subject, kind, created_at, file)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, file = excluded.file,
-          cc_json = excluded.cc_json`);
+          from_id = excluded.from_id, from_name = excluded.from_name,
+          to_json = excluded.to_json, to_ids_json = excluded.to_ids_json,
+          to_roles_json = excluded.to_roles_json, cc_json = excluded.cc_json,
+          cc_ids_json = excluded.cc_ids_json, cc_roles_json = excluded.cc_roles_json`);
 
       let indexed = 0;
       let skipped = 0;
@@ -134,9 +157,15 @@ export function buildIndex(indexFile: string, storeDir: string): IndexReport {
           continue;
         }
         const cc = Array.isArray(frontmatter.cc) ? frontmatter.cc : [];
-        insert.run(frontmatter.id, frontmatter.thread, frontmatter.from,
-          JSON.stringify(to), JSON.stringify(cc), frontmatter.subject, frontmatter.kind,
-          frontmatter.created_at, file);
+        const fromId = isScalar(frontmatter.from_id) ? frontmatter.from_id : frontmatter.from;
+        const toIds = Array.isArray(frontmatter.to_ids) ? frontmatter.to_ids : [];
+        const toRoles = Array.isArray(frontmatter.to_roles) ? frontmatter.to_roles : [];
+        const ccIds = Array.isArray(frontmatter.cc_ids) ? frontmatter.cc_ids : [];
+        const ccRoles = Array.isArray(frontmatter.cc_roles) ? frontmatter.cc_roles : [];
+        insert.run(frontmatter.id, frontmatter.thread, fromId, frontmatter.from,
+          JSON.stringify(to), JSON.stringify(toIds), JSON.stringify(toRoles),
+          JSON.stringify(cc), JSON.stringify(ccIds), JSON.stringify(ccRoles),
+          frontmatter.subject, frontmatter.kind, frontmatter.created_at, file);
         indexed++;
       }
       return { indexed, skipped };
@@ -148,9 +177,15 @@ export function buildIndex(indexFile: string, storeDir: string): IndexReport {
 }
 
 type MailRow = {
-  id: string; thread: string; from_id: string; to_json: string; cc_json?: string | null;
+  id: string; thread: string; from_id: string; from_name?: string | null;
+  to_json: string; to_ids_json?: string | null; to_roles_json?: string | null;
+  cc_json?: string | null; cc_ids_json?: string | null; cc_roles_json?: string | null;
   subject: string; kind: string; created_at: string; file: string;
 };
+
+function listColumn(raw: string | null | undefined): string[] {
+  return raw ? JSON.parse(raw) as string[] : [];
+}
 
 /** Read-only queries against the derived index. */
 export function queryMail(indexFile: string, opts: QueryOptions = {}): IndexedMail[] {
@@ -161,13 +196,18 @@ export function queryMail(indexFile: string, opts: QueryOptions = {}): IndexedMa
     if (!exists) return [];
     const rows = db.prepare('SELECT * FROM mail ORDER BY id').all() as MailRow[];
     let result: IndexedMail[] = rows.map((r) => ({
-      id: r.id, thread: r.thread, from: r.from_id,
-      to: JSON.parse(r.to_json) as string[],
-      cc: r.cc_json ? JSON.parse(r.cc_json) as string[] : [],
+      id: r.id, thread: r.thread,
+      from: r.from_name || r.from_id, fromId: r.from_id,
+      to: listColumn(r.to_json), toIds: listColumn(r.to_ids_json),
+      toRoles: listColumn(r.to_roles_json),
+      cc: listColumn(r.cc_json), ccIds: listColumn(r.cc_ids_json),
+      ccRoles: listColumn(r.cc_roles_json),
       subject: r.subject, kind: r.kind, createdAt: r.created_at, file: r.file,
     }));
     if (opts.recipient) {
-      result = result.filter((m) => m.to.includes(opts.recipient!) || m.cc.includes(opts.recipient!));
+      result = result.filter((m) => m.to.includes(opts.recipient!) || m.cc.includes(opts.recipient!)
+        || m.toIds.includes(opts.recipient!) || m.ccIds.includes(opts.recipient!)
+        || m.toRoles.includes(opts.recipient!) || m.ccRoles.includes(opts.recipient!));
     }
     if (opts.thread) result = result.filter((m) => m.thread === opts.thread);
     if (opts.limit !== undefined) result = result.slice(0, opts.limit);

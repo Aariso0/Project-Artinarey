@@ -8,6 +8,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newId } from './ids.ts';
+import { ArtinareyError } from './errors.ts';
 import { openRegistry } from './registry.ts';
 import { writeTodo } from './persona-todo.ts';
 import { readPersona, writePersona } from './persona-store.ts';
@@ -215,6 +216,28 @@ test('roster reports every persona with state, home worktree, and last task', ()
   assert.equal(entries[0]?.branch, 'artinarey/auth');
   assert.match(entries[0]?.focus ?? '', /the auth gate/);
   assert.match(entries[1]?.lastTask ?? '', /auth review/);
+  s.registry.close();
+});
+
+test('personas share a role, get unique default names and reject a taken rename', () => {
+  const s = setup();
+  const first = createPersona(s.registry, s.storeDir, s.project.id, 'developer');
+  const second = createPersona(s.registry, s.storeDir, s.project.id, 'developer');
+
+  assert.equal(s.registry.personas.get(first)?.name, 'developer A');
+  assert.equal(s.registry.personas.get(second)?.name, 'developer B');
+  assert.throws(
+    () => createPersona(s.registry, s.storeDir, s.project.id, 'developer', 'developer A'),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
+
+  s.registry.personas.rename(second, 'developer C');
+  assert.equal(s.registry.personas.get(second)?.name, 'developer C');
+  assert.throws(
+    () => s.registry.personas.rename(first, 'developer C'),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
+  assert.equal(s.registry.personas.get(first)?.name, 'developer A');
   s.registry.close();
 });
 

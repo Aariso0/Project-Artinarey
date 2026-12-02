@@ -43,7 +43,7 @@ A reused session keeps its transcript but gets a new whole-worktree task plus sh
 
 ### Addressing
 
-Mail stays project-scoped. The stored address is a persona id: `from_id`, `to_ids`, `cc_ids`. The existing `from`, `to` and `cc` fields remain as display snapshots for old mail and for humans. Read state and receipts are keyed by id, so renaming a persona changes nothing historical.
+Mail stays project-scoped. The stored address is a persona id: `from_id`, `to_ids`, `cc_ids`. The existing `from`, `to` and `cc` fields remain as display snapshots for old mail and for humans. `to_roles` and `cc_roles` record each recipient's role at send time, so a mail addressed to a persona that does not exist yet still tells the GUI which role to prefill when the user creates it. Read state and receipts are keyed by id, so renaming a persona changes nothing historical.
 
 ### Delivery
 

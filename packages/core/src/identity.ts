@@ -248,16 +248,18 @@ export function createPersona(
   storeDir: string,
   projectId: string,
   role: string,
-  name: string,
+  name?: string,
 ): string {
-  const persona = registry.personas.create({ projectId, role, name });
+  const displayName = name && name.trim() ? name.trim() : defaultPersonaName(registry, projectId, role);
+  const persona = registry.personas.create({ projectId, role, name: displayName });
   const dir = personaDir(storeDir, persona.id);
   const dirExisted = existsSync(dir);
   try {
     writePersona(storeDir, persona.id, {
-      role, name, home_worktree_id: null, state: 'new', vendor: null, last_vendor_session_id: null,
+      role, name: displayName, home_worktree_id: null, state: 'new', vendor: null,
+      last_vendor_session_id: null,
     });
-    audit(storeDir, { type: 'persona_created', persona_id: persona.id, role, name });
+    audit(storeDir, { type: 'persona_created', persona_id: persona.id, role, name: displayName });
   } catch (err) {
     // A retry must not create a second persona for this failed attempt, whether
     // the persona file or the audit append was the step that failed.
@@ -266,6 +268,15 @@ export function createPersona(
     throw err;
   }
   return persona.id;
+}
+
+function defaultPersonaName(registry: Registry, projectId: string, role: string): string {
+  const taken = new Set(registry.personas.list(projectId).map((persona) => persona.name.toLowerCase()));
+  for (let index = 0; ; index += 1) {
+    const suffix = index < 26 ? String.fromCharCode(65 + index) : String(index + 1);
+    const candidate = `${role} ${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
 }
 
 export function roster(registry: Registry, storeDir: string, projectId: string): RosterEntry[] {
@@ -373,7 +384,7 @@ export function claimPersona(
   let created = false;
   if (!personaId) {
     personaId = createPersona(
-      registry, storeDir, identity.projectId, newRole!, options.name ?? newRole!,
+      registry, storeDir, identity.projectId, newRole!, options.name,
     );
     created = true;
   }

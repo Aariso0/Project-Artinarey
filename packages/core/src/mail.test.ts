@@ -14,14 +14,22 @@ import {
 } from './mail.ts';
 import { recoverProject } from './store.ts';
 
+const personas = [
+  { id: 'p-dev-a', name: 'developer A', role: 'developer', homeWorktreeId: 'wt-1' },
+  { id: 'p-dev-b', name: 'developer B', role: 'developer', homeWorktreeId: 'wt-1' },
+  { id: 'p-tester', name: 'tester A', role: 'tester', homeWorktreeId: 'wt-1' },
+  { id: 'p-other', name: 'developer C', role: 'developer', homeWorktreeId: 'wt-2' },
+  { id: 'p-senior', name: 'Lead', role: 'senior-dev', homeWorktreeId: 'main' },
+];
+
 const ctx: MailContext = {
-  knownPersonas: ['dev-a', 'dev-b', 'senior-dev'],
-  role: 'dev-a',
+  personas,
+  sender: personas[0]!,
   now: new Date('2026-11-23T10:15:00Z'),
 };
 
 const base: MailInput = {
-  from: 'dev-a',
+  from: 'developer A',
   to: ['senior-dev'],
   subject: 'Login endpoint done',
   kind: 'status',
@@ -57,29 +65,30 @@ test('validateMail rejects secret-shaped lines', () => {
   assert.match(rejectionReason({ ...base, body: '-----BEGIN RSA PRIVATE KEY-----' }), /secret/i);
 });
 
-test('validateMail rejects unknown recipients and all broadcast forms', () => {
-  assert.match(rejectionReason({ ...base, to: ['ghost'] }), /ghost/);
+test('validateMail accepts unknown recipients as pending user creation', () => {
+  const result = validateMail({ ...base, to: ['ghost'] }, ctx);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.value.to, ['ghost']);
+  assert.deepEqual(result.value.to_ids, []);
   assert.match(rejectionReason({ ...base, to: [] }), /broadcast|recipient/i);
   for (const to of [['*'], ['all'], ['@all']]) {
     assert.match(rejectionReason({ ...base, to }), /broadcast|wildcard/i);
   }
 });
 
-test('validateMail applies the settled role rules', () => {
+test('validateMail applies the settled worktree and senior-dev rules', () => {
   // everyone may mail the senior dev and the user
   assert.equal(validateMail({ ...base, to: ['user'] }, ctx).ok, true);
-  // other personas may not mail a peer without a shared task or a senior-dev cc
-  assert.match(rejectionReason({ ...base, to: ['dev-b'] }, ctx), /dev-b/);
-  assert.equal(validateMail({ ...base, to: ['dev-b'], cc: ['senior-dev'] }, ctx).ok, true);
-  // the restriction covers cc recipients too; the senior-dev cc exception still applies
-  assert.match(rejectionReason({ ...base, to: ['senior-dev'], cc: ['dev-b'] }, ctx), /dev-b/);
-  assert.equal(
-    validateMail({ ...base, to: ['senior-dev'], cc: ['dev-b', 'senior-dev'] }, ctx).ok,
-    true,
-  );
+  // personas homed in the same worktree may mail each other
+  assert.equal(validateMail({ ...base, to: ['developer B'] }, ctx).ok, true);
+  assert.equal(validateMail({ ...base, to: ['tester A'] }, ctx).ok, true);
+  // another worktree is refused, including through cc
+  assert.match(rejectionReason({ ...base, to: ['developer C'] }, ctx), /developer C/);
+  assert.match(rejectionReason({ ...base, to: ['Lead'], cc: ['developer C'] }, ctx), /developer C/);
   // the senior dev may mail anyone
   assert.equal(
-    validateMail({ ...base, to: ['dev-b'] }, { ...ctx, role: 'senior-dev' }).ok,
+    validateMail({ ...base, to: ['developer C'] }, { ...ctx, sender: personas[4]! }).ok,
     true,
   );
 });
@@ -105,8 +114,11 @@ test('serializeMail emits the plan.md frontmatter shape with a UTC timestamp', (
   assert.equal(lines[0], '---');
   assert.match(lines[1]!, /^id: [0-9A-HJKMNP-TV-Z]{26}$/);
   assert.equal(lines[2], `thread: ${lines[1]!.slice(4)}`);
-  assert.match(text, /^from: dev-a$/m);
-  assert.match(text, /^to: \[senior-dev\]$/m);
+  assert.match(text, /^from: developer A$/m);
+  assert.match(text, /^from_id: p-dev-a$/m);
+  assert.match(text, /^to: \[Lead\]$/m);
+  assert.match(text, /^to_ids: \[p-senior\]$/m);
+  assert.match(text, /^to_roles: \[senior-dev\]$/m);
   assert.match(text, /^cc: \[\]$/m);
   assert.match(text, /^kind: status$/m);
   assert.match(text, /^eta: 2 min$/m);
@@ -186,8 +198,8 @@ test('sendMail reports a committed id when only the audit append fails', async (
 test('50 concurrent sendMail calls give unique ids, 50 immutable files, and 50 audit lines', async () => {
   const dir = tempStore();
   const context: MailContext = {
-    knownPersonas: ['dev-a', 'senior-dev'],
-    role: 'dev-a',
+    personas: personas.slice(0, 1),
+    sender: personas[0]!,
     now: new Date('2026-11-23T10:15:00Z'),
   };
 

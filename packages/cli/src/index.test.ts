@@ -145,8 +145,14 @@ test('artinarey reindex builds a cache index from the registered store', async (
 
   mkdirSync(project.storeDir, { recursive: true });
   await sendMail(project.storeDir, {
-    from: 'dev-a', to: ['senior-dev'], subject: 'cli', kind: 'note', action: 'none', body: 'body',
-  }, { knownPersonas: ['dev-a', 'senior-dev'], role: 'dev-a' });
+    from: 'developer A', to: ['senior-dev'], subject: 'cli', kind: 'note', action: 'none', body: 'body',
+  }, {
+    personas: [
+      { id: 'p-dev-a', name: 'developer A', role: 'developer', homeWorktreeId: 'wt-1' },
+      { id: 'p-senior', name: 'Lead', role: 'senior-dev', homeWorktreeId: 'main' },
+    ],
+    sender: { id: 'p-dev-a', name: 'developer A', role: 'developer', homeWorktreeId: 'wt-1' },
+  });
 
   let output = '';
   const restore = capture((s) => { output += `${s}\n`; });

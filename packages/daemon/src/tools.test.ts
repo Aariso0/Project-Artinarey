@@ -10,8 +10,8 @@ import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
   buildIndex, createPersona, createTask, findMarker, listGitWorktrees, newId, openRegistry,
-  queryMail, readPersona, readTasks, readTodo, releaseShared, resolveXdgPaths, serializeMail,
-  updateTask, validateMail, withProjectLock, writeMarker, writeTodo, type Registry,
+  queryMail, readPersona, readTasks, readTodo, rehomePersona, releaseShared, resolveXdgPaths,
+  serializeMail, updateTask, validateMail, withProjectLock, writeMarker, writeTodo, type Registry,
 } from '@artinarey/core';
 import { createRpcServer, type RpcResponse, type RpcServer } from './server.ts';
 import {
@@ -116,8 +116,13 @@ function seedMail(s: ReturnType<typeof setup>, mail: {
     thread: mail.id,
     in_reply_to: mail.in_reply_to ?? '',
     from: mail.from,
+    from_id: mail.from,
     to: mail.to,
+    to_ids: [],
+    to_roles: [],
     cc: mail.cc ?? [],
+    cc_ids: [],
+    cc_roles: [],
     subject: mail.subject,
     kind: mail.kind,
     action: mail.action,
@@ -323,6 +328,7 @@ test('inbox shows full ids; cc recipients see and read copied mail', async (t) =
   const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev-a', 'Dev A');
   const lead = createPersona(s.registry, s.project.storeDir, s.project.id, 'senior-dev', 'Lead');
   const observer = createPersona(s.registry, s.project.storeDir, s.project.id, 'observer', 'Observer');
+  rehomePersona(s.registry, s.project.storeDir, observer, s.ids[0]!);
   const cleanup = track(t, s);
 
   const started = await serve(s);
@@ -367,7 +373,8 @@ test('inbox shows full ids; cc recipients see and read copied mail', async (t) =
   const ccClient = await openClient(started.socketPath);
   cleanup.clients.push(ccClient);
   await attach(ccClient, ccPath);
-  await claim(ccClient, observer);
+  const moved = await ccClient.call('claim_persona', { persona_id: observer, confirm_move: true });
+  assert.equal(moved.ok, true, JSON.stringify(moved));
   const ccInbox = await ccClient.call('inbox');
   assert.equal(ccInbox.ok, true, JSON.stringify(ccInbox));
   if (ccInbox.ok) assert.match((ccInbox.result as { text: string }).text, /needs review/);
@@ -966,6 +973,7 @@ test('receiptExists matches exact frontmatter fields, not substrings or body tex
   cleanup.clients.push(client);
   await attach(client, s.worktrees[0]!);
   await claim(client, dev);
+  rehomePersona(s.registry, s.project.storeDir, devA, s.ids[0]!);
   const done = await client.call('mark_done', { id: mailId, note: 'Done for real.' });
   assert.equal(done.ok, true, JSON.stringify(done));
 
@@ -1124,9 +1132,18 @@ test('mark_done completes when the original sender is unknown and validation sta
   const checked = validateMail({
     from: 'dev', to: ['ghost'], cc: ['senior-dev'], subject: 'receipt',
     kind: 'receipt', action: 'done', body: 'strict validation',
-  }, { knownPersonas: ['dev', 'senior-dev', 'user'], role: 'dev', sharedTasks: [] });
-  assert.equal(checked.ok, false, 'core validation must still reject unknown recipients');
-  if (!checked.ok) assert.match(checked.reason, /unknown recipient: ghost/);
+  }, {
+    personas: [
+      { id: 'p-dev', name: 'dev', role: 'dev', homeWorktreeId: 'wt-1' },
+      { id: 'p-senior', name: 'senior-dev', role: 'senior-dev', homeWorktreeId: 'main' },
+    ],
+    sender: { id: 'p-dev', name: 'dev', role: 'dev', homeWorktreeId: 'wt-1' },
+  });
+  assert.equal(checked.ok, true, 'an unknown recipient is accepted as pending user creation');
+  if (checked.ok) {
+    assert.deepEqual(checked.value.to, ['ghost']);
+    assert.deepEqual(checked.value.to_ids, []);
+  }
 });
 
 test('a failed new-role claim leaves no orphan persona behind', async (t) => {
