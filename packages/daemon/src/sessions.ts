@@ -192,6 +192,7 @@ export class SessionSupervisor {
   private readonly worktreeLocks = new Map<string, WorktreeLock>();
   private readonly wakeQueue = new WakeQueue();
   private readonly processingWorktrees = new Set<string>();
+  private readonly rerunWorktrees = new Set<string>();
   /** Whether the installed OpenCode build reports the experimental idle hook. */
   private hookSupported: boolean | null = null;
   private lockPollStarted = false;
@@ -1375,17 +1376,25 @@ export class SessionSupervisor {
   }
 
   private async processQueue(worktreeId: string): Promise<void> {
-    if (this.processingWorktrees.has(worktreeId)) return;
+    if (this.processingWorktrees.has(worktreeId)) {
+      this.rerunWorktrees.add(worktreeId);
+      return;
+    }
     this.processingWorktrees.add(worktreeId);
     try {
-      const entry = this.wakeQueue.forWorktree(worktreeId)[0];
-      if (!entry) return;
-      const outcome = await this.startWake(entry);
-      if (outcome === 'started' || outcome === 'dropped') this.wakeQueue.remove(entry.id);
+      do {
+        this.rerunWorktrees.delete(worktreeId);
+        const entry = this.wakeQueue.forWorktree(worktreeId)[0];
+        if (!entry) break;
+        const outcome = await this.startWake(entry);
+        if (outcome === 'started' || outcome === 'dropped') this.wakeQueue.remove(entry.id);
+        else if (!this.rerunWorktrees.has(worktreeId)) break;
+      } while (this.rerunWorktrees.has(worktreeId));
     } catch (err) {
       console.error(`wake queue for ${worktreeId} failed: ${(err as Error).message ?? String(err)}`);
     } finally {
       this.processingWorktrees.delete(worktreeId);
+      this.rerunWorktrees.delete(worktreeId);
     }
   }
 
