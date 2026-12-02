@@ -4,7 +4,8 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  buildIndex, createPersona, newId, openRegistry, rehomePersona, resolveXdgPaths, sendMail,
+  buildIndex, claimShared, createPersona, newId, openRegistry, readTasks, rehomePersona,
+  resolveXdgPaths, sendMail, sharedOwners,
   writeMarker, type MailContext, type Registry,
 } from '@artinarey/core';
 import { SessionSupervisor, type SessionAdapter } from './sessions.ts';
@@ -52,7 +53,7 @@ function fakeAdapter(): SessionAdapter & {
   return fake;
 }
 
-function setup() {
+function setup(claim?: typeof claimShared) {
   const root = join(tmpdir(), `artinarey-lock-${newId()}`);
   const runtime = join(root, 'runtime');
   for (const dir of [join(root, 'config'), join(root, 'data'), join(root, 'cache'), runtime,
@@ -84,7 +85,7 @@ function setup() {
 
   const adapter = fakeAdapter();
   const supervisor = new SessionSupervisor({
-    registry, paths, adapter, rolesDir: join(root, 'roles'), spawnCap: 3, lockGraceMs: 0,
+    registry, paths, adapter, rolesDir: join(root, 'roles'), spawnCap: 3, lockGraceMs: 0, claimShared: claim,
   });
   return { root, paths, registry, project, worktreeId, first, second, adapter, supervisor };
 }
@@ -197,6 +198,79 @@ test('the status poll frees an idle worktree and keeps a busy one', async () => 
     s.adapter.busyChildren = [];
     await s.supervisor.pollLocks();
     assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, null);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a same-session wake restores the binding and lease before prompting and survives a stale poll', async () => {
+  const s = setup();
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true);
+    if (!started.ok) return;
+    const { session, vendorSessionId } = started;
+    const oldTask = session.chatTaskId;
+    assert.ok(oldTask);
+    let enteredPoll!: () => void;
+    let finishPoll!: (children: string[]) => void;
+    const polling = new Promise<void>((resolve) => { enteredPoll = resolve; });
+    const children = new Promise<string[]>((resolve) => { finishPoll = resolve; });
+    s.adapter.readBusyChildren = () => {
+      enteredPoll();
+      return children;
+    };
+    const poll = s.supervisor.pollLocks();
+    await polling;
+    assert.equal(await s.supervisor.sessionIdle(s.project.id, s.worktreeId, vendorSessionId), true);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeId), undefined);
+
+    const sendPrompt = s.adapter.sendPrompt;
+    s.adapter.sendPrompt = async (...args) => {
+      const resumed = s.supervisor.sessions(s.project.id).find((row) => row.id === session.id);
+      assert.ok(resumed?.chatTaskId);
+      assert.notEqual(resumed.chatTaskId, oldTask);
+      assert.equal(s.registry.bindings.forWorktree(s.worktreeId)?.id, s.first);
+      assert.equal(sharedOwners(s.project.storeDir).get('package.json'), resumed.chatTaskId);
+      await sendPrompt(...args);
+    };
+    const mailId = await sendWakeMail(s, 'tester A', 'developer A', newId());
+    await s.supervisor.notifyMail(s.project.id, mailId);
+    finishPoll([]);
+    await poll;
+
+    assert.equal(s.adapter.sessions.length, 1);
+    assert.equal(s.adapter.prompts.length, 2);
+    assert.equal(s.supervisor.queue(s.project.id).length, 0);
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, s.first);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === oldTask)?.status, 'done');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed shared claim settles the replacement task and leaves the wake queued', async () => {
+  let rejectClaim = false;
+  const s = setup((...args) => {
+    const files = claimShared(...args);
+    if (rejectClaim) throw new Error('shared claim rejected after writing');
+    return files;
+  });
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeId, started.vendorSessionId);
+    rejectClaim = true;
+    const mailId = await sendWakeMail(s, 'tester A', 'developer A', newId());
+    await s.supervisor.notifyMail(s.project.id, mailId);
+
+    assert.equal(s.adapter.prompts.length, 1);
+    assert.equal(s.supervisor.queue(s.project.id).length, 1);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeId), undefined);
+    const tasks = readTasks(s.project.storeDir);
+    assert.deepEqual(tasks.map((task) => task.status), ['done', 'done']);
+    assert.equal(sharedOwners(s.project.storeDir).size, 0);
   } finally {
     cleanup(s);
   }

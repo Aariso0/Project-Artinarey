@@ -220,7 +220,7 @@ function receiptExists(
     if (!String(entry).endsWith('.md')) return false;
     const fields = frontmatter(readFileSync(join(root, String(entry)), 'utf8'));
     return fields.kind === 'receipt' && fields.in_reply_to === mailId
-      && (keys.has(fields.from_id ?? '') || keys.has(fields.from ?? ''));
+      && (fields.from_id ? fields.from_id === persona.id : keys.has(fields.from ?? ''));
   });
 }
 
@@ -596,8 +596,8 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     const senior = personas.find((candidate) => candidate.role === 'senior-dev');
     let receiptStatus = 'mailed a receipt';
     if (!receiptExists(identity.storeDir, mailId, persona)) {
-      const isUser = mail.fromId === 'user' || mail.from === 'user';
-      const needsSeniorCc = !isUser && sender?.role !== 'senior-dev' && mail.from !== 'senior-dev';
+      const isUser = (mail.fromId || mail.from) === 'user';
+      const needsSeniorCc = !isUser && sender?.role !== 'senior-dev';
       if (!sender && !isUser) {
         // Completion is durable even if the original sender's persona was removed.
         receiptStatus = `no receipt sent because ${mail.from} is no longer registered`;
@@ -608,7 +608,7 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
         try {
           await sendMail(identity.storeDir, {
             from: me.name,
-            to: [sender?.name ?? 'user'],
+            to: [sender?.id ?? 'user'],
             cc: needsSeniorCc && senior ? ['senior-dev'] : [],
             subject: `Re: ${mail.subject}`,
             kind: 'receipt',

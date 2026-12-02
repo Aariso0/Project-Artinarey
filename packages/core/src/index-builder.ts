@@ -162,7 +162,8 @@ export function buildIndex(indexFile: string, storeDir: string): IndexReport {
           continue;
         }
         const cc = Array.isArray(frontmatter.cc) ? frontmatter.cc : [];
-        const fromId = isScalar(frontmatter.from_id) ? frontmatter.from_id : frontmatter.from;
+        // Keep legacy labels separate; the non-null index column uses an empty ID.
+        const fromId = isScalar(frontmatter.from_id) ? frontmatter.from_id : '';
         const toIds = Array.isArray(frontmatter.to_ids) ? frontmatter.to_ids : [];
         const toRoles = Array.isArray(frontmatter.to_roles) ? frontmatter.to_roles : [];
         const ccIds = Array.isArray(frontmatter.cc_ids) ? frontmatter.cc_ids : [];

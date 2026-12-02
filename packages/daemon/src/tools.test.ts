@@ -101,6 +101,7 @@ function gitWorktreeLocked(repo: string, path: string): boolean {
 function seedMail(s: ReturnType<typeof setup>, mail: {
   id: string;
   from: string;
+  fromId?: string | null;
   to: string[];
   cc?: string[];
   kind: 'task' | 'receipt' | 'note';
@@ -116,12 +117,12 @@ function seedMail(s: ReturnType<typeof setup>, mail: {
   };
   const file = join(s.project.storeDir, 'mail', '2026', '11', `${mail.id}.md`);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, serializeMail({
+  const text = serializeMail({
     id: mail.id,
     thread: mail.id,
     in_reply_to: mail.in_reply_to ?? '',
     from: mail.from,
-    from_id: resolve(mail.from),
+    from_id: mail.fromId ?? resolve(mail.from),
     to: mail.to,
     to_ids: mail.to.map(resolve),
     to_roles: [],
@@ -135,7 +136,8 @@ function seedMail(s: ReturnType<typeof setup>, mail: {
     worktree: '',
     body: mail.body ?? 'seeded mail',
     created_at: '2026-11-24T00:00:00Z',
-  }));
+  });
+  writeFileSync(file, mail.fromId === null ? text.replace(/^from_id: .*\n/m, '') : text);
 }
 
 function reindex(s: ReturnType<typeof setup>): void {
@@ -954,6 +956,51 @@ test('a failed best-effort reindex never replaces the MAIL_PARTIAL error', async
     assert.equal(sent.error.code, 'MAIL_PARTIAL', 'the original error must survive');
     assert.match(sent.error.message, /do not resend/i);
   }
+});
+
+test('mail tools fall back to legacy sender labels only when the sender ID is missing', async (t) => {
+  const s = setup();
+  const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev', 'Dev');
+  const lead = createPersona(s.registry, s.project.storeDir, s.project.id, 'senior-dev', 'Lead');
+  const cleanup = track(t, s);
+
+  const legacySent = newId();
+  const modernSent = newId();
+  for (const [id, fromId] of [[legacySent, null], [modernSent, lead]] as const) {
+    seedMail(s, { id, from: 'dev', fromId, to: ['user'], kind: 'note', subject: 'sent', action: 'read' });
+  }
+  const task = newId();
+  seedMail(s, {
+    id: task, from: 'Lead', fromId: null, to: ['dev'], kind: 'task', subject: 'legacy task', action: 'review',
+  });
+  seedMail(s, {
+    id: newId(), from: 'Dev', fromId: lead, to: ['user'], kind: 'receipt', in_reply_to: task,
+    subject: 'receipt with a matching label but different ID', action: 'done',
+  });
+  const legacyTaskWithReceipt = newId();
+  seedMail(s, {
+    id: legacyTaskWithReceipt, from: 'Lead', fromId: null, to: ['dev'], kind: 'task', subject: 'done', action: 'review',
+  });
+  seedMail(s, {
+    id: newId(), from: 'dev', fromId: null, to: ['Lead'], kind: 'receipt', in_reply_to: legacyTaskWithReceipt,
+    subject: 'legacy receipt', action: 'done',
+  });
+  reindex(s);
+
+  const started = await serve(s);
+  cleanup.server = started.server;
+  const client = await openClient(started.socketPath);
+  cleanup.clients.push(client);
+  await attach(client, s.worktrees[0]!);
+  await claim(client, dev);
+  assert.equal((await client.call('read_mail', { id: legacySent })).ok, true);
+  assert.equal((await client.call('read_mail', { id: modernSent })).ok, false);
+  assert.equal((await client.call('mark_done', { id: task, note: 'Done.' })).ok, true);
+  assert.equal((await client.call('mark_done', { id: legacyTaskWithReceipt, note: 'Done.' })).ok, true);
+  const receipts = receiptTexts(s);
+  assert.equal(receipts.length, 3);
+  assert.ok(receipts.some((text) => text.includes(`in_reply_to: ${task}\n`)
+    && text.includes(`to_ids: [${lead}]\n`)));
 });
 
 test('receiptExists matches exact frontmatter fields, not substrings or body text', async (t) => {

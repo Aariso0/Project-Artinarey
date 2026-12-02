@@ -247,7 +247,7 @@ export function endSession(
 }
 
 /** Give a running session the lease task that belongs to its current work. */
-export function attachSessionTask(file: string, sessionId: string, taskId: string): void {
+export function attachSessionTask(file: string, sessionId: string, taskId: string | undefined): void {
   const sessions = readSessions(file);
   const index = sessions.findIndex((s) => s.id === sessionId);
   if (index < 0) return;

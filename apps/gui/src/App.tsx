@@ -682,7 +682,7 @@ export function AppView({
     newSession: () => {
       if (section === 'chat') {
         const target = snapshots.agents.find((agent) => agent.role === chatRole);
-        if (target) agentHandlers.newSession(target.id);
+        if (target) void newChatSession(target.role);
         return;
       }
       if (selectedAgent) agentHandlers.newSession(selectedAgent.id);
@@ -702,7 +702,7 @@ export function AppView({
     },
   }, () => modalOpen), [
     modalOpen, onSection, onReconnect, agentHandlers, mailHandlers, selectedAgent, selectedMail,
-    section, chatRole, snapshots.agents,
+    section, chatRole, snapshots.agents, projectId, chatThreadState.thinking, api, onRefresh, onActionError,
   ]);
 
   useEffect(() => {
