@@ -13,3 +13,11 @@ Read this file before searching the rest of `docs/`.
 | [0007-chat-thread-and-thinking](decisions/0007-chat-thread-and-thinking.md) | Where Chat replies and thinking state come from. |
 | [0008-chat-new-session](decisions/0008-chat-new-session.md) | How a Chat session is restarted in the same worktree. |
 | [0009-worktree-persona-detach](decisions/0009-worktree-persona-detach.md) | What happens to personas when a worktree is removed or deleted. |
+| [0010-persona-name-and-mail-addressing](decisions/0010-persona-name-and-mail-addressing.md) | Why mail stores persona ids and names are display only. |
+| [0011-mail-permission-scope](decisions/0011-mail-permission-scope.md) | Who a persona may mail: the same home worktree plus the senior dev. |
+| [0012-mail-wake-kinds](decisions/0012-mail-wake-kinds.md) | Which mail kinds wake an agent and what the push prompt says. |
+| [0013-wake-session-reuse](decisions/0013-wake-session-reuse.md) | When a wake reuses a session and when it starts a new one. |
+| [0014-worktree-lock](decisions/0014-worktree-lock.md) | How the one-active-session lock and master lock work. |
+| [0015-binding-and-queue](decisions/0015-binding-and-queue.md) | What the binding means now and how the wake queue works. |
+| [0016-unknown-recipients-and-user-edits](decisions/0016-unknown-recipients-and-user-edits.md) | How mail to an unknown persona and user mail edits behave. |
+| [0017-todo-tool-and-agents-tab](decisions/0017-todo-tool-and-agents-tab.md) | How agents read their todo and where personas are managed. |
