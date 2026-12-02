@@ -1229,8 +1229,8 @@ export class SessionSupervisor {
       .map((persona) => ({ id: persona.id, name: persona.name, role: persona.role }));
     for (const recipient of personas) {
       if (!addressedTo(mail, recipient) || sentBy(mail, recipient)) continue;
-      const worktreeId = mail.worktree
-        || readPersona(storeDir, recipient.id).home_worktree_id;
+      const worktreeId = readPersona(storeDir, recipient.id).home_worktree_id
+        || mail.worktree;
       if (!worktreeId) continue;
       this.wakeQueue.enqueue({
         projectId, worktreeId, personaId: recipient.id, mailId: mail.id,
