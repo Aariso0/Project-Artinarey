@@ -2,7 +2,7 @@
 
 export const CHAT_INPUT_ID = 'chat-message';
 
-export const WORKSPACE_TABS = ['tasks', 'sessions', 'premerge', 'audit'] as const;
+export const WORKSPACE_TABS = ['tasks', 'sessions', 'premerge', 'audit', 'agents'] as const;
 
 export type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
 
@@ -11,7 +11,11 @@ export type Shortcut =
   | { type: 'previousTab' }
   | { type: 'tab'; index: number }
   | { type: 'focusChat' }
-  | { type: 'reconnect' };
+  | { type: 'reconnect' }
+  | { type: 'newSession' }
+  | { type: 'toggleRead' }
+  | { type: 'editMail' }
+  | { type: 'deleteMail' };
 
 /** Only the fields the key matchers read; a real KeyboardEvent satisfies it. */
 export type KeyLike = {
@@ -36,6 +40,12 @@ export function matchShortcut(event: KeyLike, modalOpen = false): Shortcut | nul
   if (key === 'tab') return event.shiftKey ? { type: 'previousTab' } : { type: 'nextTab' };
   if (plainCtrl(event) && /^[1-9]$/.test(key)) return { type: 'tab', index: Number(key) - 1 };
   if (plainCtrl(event) && key === 'k') return { type: 'focusChat' };
+  if (plainCtrl(event) && key === 'n') return { type: 'newSession' };
+  if (event.shiftKey) {
+    if (key === 'u') return { type: 'toggleRead' };
+    if (key === 'e') return { type: 'editMail' };
+    if (key === 'backspace') return { type: 'deleteMail' };
+  }
   return null;
 }
 
@@ -71,6 +81,10 @@ export type ShortcutActions = {
   selectTab: (index: number) => void;
   focusChat: () => void;
   reconnect: () => void;
+  newSession: () => void;
+  toggleRead: () => void;
+  editMail: () => void;
+  deleteMail: () => void;
 };
 
 /** Window handler: preventDefault only for a binding that is actually acted on. */
@@ -89,6 +103,10 @@ export function createShortcutHandler(
       case 'tab': actions.selectTab(shortcut.index); break;
       case 'focusChat': actions.focusChat(); break;
       case 'reconnect': actions.reconnect(); break;
+      case 'newSession': actions.newSession(); break;
+      case 'toggleRead': actions.toggleRead(); break;
+      case 'editMail': actions.editMail(); break;
+      case 'deleteMail': actions.deleteMail(); break;
     }
   };
 }

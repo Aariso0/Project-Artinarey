@@ -5,11 +5,12 @@ import {
   ListChecks, Warning,
 } from '@phosphor-icons/react';
 import type {
-  DaemonError, GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiLease, GuiMoveStatus,
-  GuiPreMerge, GuiProject, GuiSession, GuiStorage, GuiTask, GuiWorktree,
+  DaemonError, GuiAgent, GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiLease, GuiMail,
+  GuiMoveStatus, GuiPendingWake, GuiPreMerge, GuiProject, GuiQueueEntry, GuiSession, GuiStorage,
+  GuiTask, GuiWorktree,
 } from './api.ts';
 import {
-  Button, Chip, EmptyState, IconButton, Modal, Select, TextField, Toggle,
+  Button, Chip, EmptyState, IconButton, Modal, Select, TextArea, TextField, Toggle,
 } from './ui.tsx';
 import { useMotionEnabled, useMotionTransition } from './motion.ts';
 import { CHAT_INPUT_ID, isChatSendShortcut, takeChatFocus } from './shortcuts.ts';
@@ -144,8 +145,10 @@ export function PersonaView({ rows, onNew }: {
   );
 }
 
-export function WorktreeView({ rows, onRemove, onDelete, busy = false }: {
+export function WorktreeView({ rows, masterLocks, onMasterLock, onRemove, onDelete, busy = false }: {
   rows: GuiWorktree[];
+  masterLocks: Record<string, boolean>;
+  onMasterLock: (worktreeId: string, enabled: boolean) => void;
   onRemove: (worktreeId: string) => void;
   onDelete: (worktreeId: string) => void;
   busy?: boolean;
@@ -155,7 +158,7 @@ export function WorktreeView({ rows, onRemove, onDelete, busy = false }: {
       {rows.length === 0
         ? <EmptyState title="No worktrees" message="Create or adopt a worktree to get started." />
         : (
-          <Table headers={['Path', 'Branch', 'Persona', 'Locked', 'Prunable', 'Auto-approve', 'Actions']}>
+          <Table headers={['Path', 'Branch', 'Persona', 'Locked', 'Prunable', 'Auto-approve', 'Master lock', 'Actions']}>
             {rows.map((worktree) => (
               <tr key={worktree.id}>
                 <th scope="row"><code>{worktree.path}</code></th>
@@ -164,6 +167,14 @@ export function WorktreeView({ rows, onRemove, onDelete, busy = false }: {
                 <td>{worktree.locked ? 'locked' : 'unlocked'}</td>
                 <td>{worktree.prunable ? 'prunable' : 'kept'}</td>
                 <td>{worktree.autoApprove ? 'on' : 'off'}</td>
+                <td>
+                  <Toggle
+                    checked={Boolean(masterLocks[worktree.id])}
+                    onChange={(next) => onMasterLock(worktree.id, next)}
+                    label={`Master lock worktree ${worktree.id}`}
+                    disabled={busy}
+                  />
+                </td>
                 <td>
                   <div className="row-actions">
                     <Button
@@ -182,6 +193,263 @@ export function WorktreeView({ rows, onRemove, onDelete, busy = false }: {
               </tr>
             ))}
           </Table>
+        )}
+    </Panel>
+  );
+}
+
+export type AgentHandlers = {
+  stop: (personaId: string) => void;
+  restart: (personaId: string) => void;
+  newSession: (personaId: string) => void;
+  rename: (personaId: string) => void;
+  editTodo: (personaId: string) => void;
+  queueMove: (id: string, toIndex: number) => void;
+  queueJump: (id: string) => void;
+  queueCancel: (id: string) => void;
+  startPendingWake: (personaId: string) => void;
+};
+
+function lockTone(state: string): 'active' | 'offline' | 'warning' | 'neutral' {
+  if (state === 'locked') return 'active';
+  if (state === 'queued') return 'warning';
+  if (state === 'master') return 'offline';
+  return 'neutral';
+}
+
+function projectName(projects: GuiProject[], projectId: string): string {
+  return projects.find((project) => project.id === projectId)?.name ?? projectId;
+}
+
+export function AgentsView({
+  agents, queue, pendingWakes, projects, selectedAgentId, onSelectAgent, handlers, busy = false,
+}: {
+  agents: GuiAgent[];
+  queue: GuiQueueEntry[];
+  pendingWakes: GuiPendingWake[];
+  projects: GuiProject[];
+  selectedAgentId: string;
+  onSelectAgent: (personaId: string) => void;
+  handlers: AgentHandlers;
+  busy?: boolean;
+}) {
+  return (
+    <div className="stack">
+      <Panel id="agents" title="Agents" meta={`${agents.length} agents`}>
+        {agents.length === 0
+          ? <EmptyState title="No agents" message="Agents appear here once the project has personas." />
+          : (
+            <Table headers={['Name', 'Role', 'Project', 'Home worktree', 'Current worktree', 'Session', 'Lock', 'Queue', 'Todo', 'Actions']}>
+              {agents.map((agent) => (
+                <tr key={agent.id}>
+                  <th scope="row">
+                    <label className="row-select">
+                      <input
+                        type="radio"
+                        name="agent-selection"
+                        checked={selectedAgentId === agent.id}
+                        onChange={() => onSelectAgent(agent.id)}
+                        aria-label={`Select agent ${agent.name}`}
+                      />
+                      <span>{agent.name}</span>
+                    </label>
+                  </th>
+                  <td>{agent.role}</td>
+                  <td>{projectName(projects, agent.projectId)}</td>
+                  <td><code>{agent.homeWorktreeId ?? 'unbound'}</code></td>
+                  <td><code>{agent.currentWorktreeId ?? 'none'}</code></td>
+                  <td><Chip tone={agent.running ? 'active' : 'neutral'}>
+                    {agent.running ? 'running' : 'idle'}
+                  </Chip></td>
+                  <td><Chip tone={lockTone(agent.lockState)}>{agent.lockState}</Chip></td>
+                  <td className="numeric">{agent.queuePosition ?? '—'}</td>
+                  <td>{agent.todo || 'no todo'}</td>
+                  <td>
+                    <div className="row-actions">
+                      <Button onClick={() => handlers.stop(agent.id)} disabled={busy} ariaLabel={`Stop agent ${agent.name}`}>Stop</Button>
+                      <Button onClick={() => handlers.restart(agent.id)} disabled={busy} ariaLabel={`Restart agent ${agent.name}`}>Restart</Button>
+                      <Button onClick={() => handlers.newSession(agent.id)} disabled={busy} ariaLabel={`New session for agent ${agent.name}`}>New session</Button>
+                      <Button onClick={() => handlers.rename(agent.id)} disabled={busy} ariaLabel={`Rename agent ${agent.name}`}>Rename</Button>
+                      <Button onClick={() => handlers.editTodo(agent.id)} disabled={busy} ariaLabel={`Edit todo for agent ${agent.name}`}>Edit todo</Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+      </Panel>
+
+      <Panel id="queue" title="Queue" meta={`${queue.length} waiting`}>
+        {queue.length === 0
+          ? <EmptyState title="Nothing queued" message="A persona that waits for a locked worktree appears here." />
+          : (
+            <Table headers={['Position', 'Persona', 'Role', 'Worktree', 'Mail', 'Actions']}>
+              {queue.map((entry) => (
+                <tr key={entry.id}>
+                  <th scope="row" className="numeric">{entry.position}</th>
+                  <td>{entry.personaName}</td>
+                  <td>{entry.role}</td>
+                  <td><code>{entry.worktreeId}</code></td>
+                  <td><code>{entry.mailId}</code></td>
+                  <td>
+                    <div className="row-actions">
+                      <Button
+                        onClick={() => handlers.queueMove(entry.id, entry.position - 2)}
+                        disabled={busy || entry.position <= 1}
+                        ariaLabel={`Move up ${entry.personaName}`}
+                      >Up</Button>
+                      <Button
+                        onClick={() => handlers.queueMove(entry.id, entry.position)}
+                        disabled={busy || entry.position >= queue.length}
+                        ariaLabel={`Move down ${entry.personaName}`}
+                      >Down</Button>
+                      <Button onClick={() => handlers.queueJump(entry.id)} disabled={busy} ariaLabel={`Jump ${entry.personaName}`}>Jump</Button>
+                      <Button
+                        variant="danger"
+                        onClick={() => handlers.queueCancel(entry.id)}
+                        disabled={busy}
+                        ariaLabel={`Cancel ${entry.personaName}`}
+                      >Cancel</Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+      </Panel>
+
+      <Panel id="pending-wakes" title="Pending wakes" meta={`${pendingWakes.length} waiting`}>
+        {pendingWakes.length === 0
+          ? <EmptyState title="No pending wakes" message="Mail that arrives while the worktree is busy waits here until you start it." />
+          : (
+            <Table headers={['Persona', 'Role', 'Worktree', 'Mail', 'Created', 'Actions']}>
+              {pendingWakes.map((wake) => (
+                <tr key={wake.personaId}>
+                  <th scope="row">{wake.name}</th>
+                  <td>{wake.role}</td>
+                  <td><code>{wake.worktreeId ?? 'unbound'}</code></td>
+                  <td><code>{wake.mailId}</code></td>
+                  <td className="numeric">{wake.createdAt}</td>
+                  <td>
+                    <Button
+                      variant="primary"
+                      onClick={() => handlers.startPendingWake(wake.personaId)}
+                      disabled={busy}
+                      ariaLabel={`Start pending wake for ${wake.name}`}
+                    >Start</Button>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+      </Panel>
+    </div>
+  );
+}
+
+export type MailDraft = { mailId: string; subject: string; body: string };
+
+export type MailHandlers = {
+  markRead: (mail: GuiMail, read: boolean) => void;
+  remove: (mail: GuiMail) => void;
+  saveEdit: (draft: MailDraft) => void;
+};
+
+export function MailView({
+  mail, readers, readerId, onReaderChange, selectedMailId, onSelectMail, draft, onDraft,
+  handlers, busy = false,
+}: {
+  mail: GuiMail[];
+  readers: Array<{ value: string; label: string }>;
+  readerId: string;
+  onReaderChange: (readerId: string) => void;
+  selectedMailId: string;
+  onSelectMail: (mailId: string) => void;
+  draft: MailDraft | null;
+  onDraft: (draft: MailDraft | null) => void;
+  handlers: MailHandlers;
+  busy?: boolean;
+}) {
+  return (
+    <Panel id="mail" title="Mail" meta={`${mail.length} messages`}>
+      <div className="mail-controls">
+        <Select
+          id="mail-reader"
+          label="Read as"
+          value={readerId}
+          options={readers}
+          onChange={onReaderChange}
+        />
+      </div>
+      {mail.length === 0
+        ? <EmptyState title="No mail" message="Messages between agents appear here." />
+        : (
+          <ul className="mail-list">
+            {mail.map((item) => (
+              <li key={item.id} className={`mail-row${selectedMailId === item.id ? ' is-selected' : ''}`}>
+                <div className="mail-head">
+                  <label className="row-select">
+                    <input
+                      type="radio"
+                      name="mail-selection"
+                      checked={selectedMailId === item.id}
+                      onChange={() => onSelectMail(item.id)}
+                      aria-label={`Select mail ${item.subject}`}
+                    />
+                    <span className="mail-subject">{item.subject}</span>
+                  </label>
+                  <Chip tone={item.read ? 'neutral' : 'warning'}>{item.read ? 'read' : 'unread'}</Chip>
+                </div>
+                <p className="mail-meta">
+                  from {item.from} · to {item.to.join(', ')} · {item.createdAt}
+                </p>
+                <div className="row-actions">
+                  <Button
+                    onClick={() => handlers.markRead(item, !item.read)}
+                    disabled={busy}
+                    ariaLabel={item.read ? `Mark mail unread ${item.subject}` : `Mark mail read ${item.subject}`}
+                  >{item.read ? 'Mark unread' : 'Mark read'}</Button>
+                  <Button
+                    onClick={() => onDraft({ mailId: item.id, subject: item.subject, body: '' })}
+                    disabled={busy}
+                    ariaLabel={`Edit mail ${item.subject}`}
+                  >Edit</Button>
+                  <Button
+                    variant="danger"
+                    onClick={() => handlers.remove(item)}
+                    disabled={busy}
+                    ariaLabel={`Delete mail ${item.subject}`}
+                  >Delete</Button>
+                </div>
+                {draft && draft.mailId === item.id && (
+                  <div className="mail-edit">
+                    <TextField
+                      id={`mail-subject-${item.id}`}
+                      label="Subject"
+                      value={draft.subject}
+                      onChange={(value) => onDraft({ ...draft, subject: value })}
+                    />
+                    <TextArea
+                      id={`mail-body-${item.id}`}
+                      label="Body"
+                      value={draft.body}
+                      onChange={(value) => onDraft({ ...draft, body: value })}
+                      hint="Leave the body empty to keep the current body."
+                    />
+                    <div className="form-actions">
+                      <Button onClick={() => onDraft(null)} ariaLabel={`Cancel mail edit ${item.subject}`}>Cancel</Button>
+                      <Button
+                        variant="primary"
+                        onClick={() => handlers.saveEdit(draft)}
+                        disabled={busy || !draft.subject.trim()}
+                        ariaLabel={`Save mail edit ${item.subject}`}
+                      >Save edit</Button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
     </Panel>
   );
@@ -716,6 +984,64 @@ export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
         hint="Leave empty to use the role as the name."
       />
       {failure && <p role="alert">{failure.message}</p>}
+    </Modal>
+  );
+}
+
+export function RenameAgentDialog({ open, name, onName, onSave, onCancel, busy = false }: {
+  open: boolean;
+  name: string;
+  onName: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => { if (!next) onCancel(); }}
+      title="Rename agent"
+      description="The name is the persona identity that mail addresses."
+      footer={<>
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" disabled={!name.trim() || busy} onClick={onSave}>Rename</Button>
+      </>}
+    >
+      <TextField
+        id="rename-agent-name"
+        label="Name"
+        value={name}
+        onChange={onName}
+        placeholder="developer A"
+      />
+    </Modal>
+  );
+}
+
+const TODO_WARNING = 'The agent reads this todo and can write it back. '
+  + 'The last write wins, so an edit here can be overwritten.';
+
+export function EditTodoDialog({ open, todo, onTodo, onSave, onCancel, busy = false }: {
+  open: boolean;
+  todo: string;
+  onTodo: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => { if (!next) onCancel(); }}
+      title="Edit todo"
+      description="The todo is injected into the agent's next prompt."
+      footer={<>
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" disabled={!todo.trim() || busy} onClick={onSave}>Save todo</Button>
+      </>}
+    >
+      <TextArea id="edit-todo-body" label="Todo" value={todo} onChange={onTodo} rows={8} />
+      <div className="warning-note"><Warning size={18} aria-hidden="true" /><span>{TODO_WARNING}</span></div>
     </Modal>
   );
 }

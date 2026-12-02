@@ -7,19 +7,21 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   App, AppView, appendChatReply, cancelPendingChat, chatPersonaRoles, chatThread,
-  confirmationCopy, createPersonaWithOutcome, createScopeGuard, initialScopeState,
-  loadSnapshots, mailRecipientOptions, reconnectMcp, reconnectNotice, refreshLoadedScope,
-  scopeReducer, scopedMailQuery, sendChatToPersona, typedError, type PendingChatDecide,
-  type ScopeState, type Snapshots,
+  confirmationCopy, createAgentHandlers, createMailHandlers, createPersonaWithOutcome,
+  createScopeGuard, initialScopeState, loadSnapshots, mailRecipientOptions, reconnectMcp,
+  reconnectNotice, refreshLoadedScope, scopeReducer, scopedMailQuery, sendChatToPersona,
+  typedError, type PendingChatDecide, type ScopeState, type Snapshots,
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
 import {
   CHAT_SENT_TEXT, chatAwaitingApprovalText, chatStartedText,
 } from '../../../packages/core/src/reply.ts';
 import {
-  ApprovalsView, AuditView, ChatView, canCreatePersona, chatEntries, newPersonaRoleOptions,
-  PreMergeView, ProjectView, SessionsView, STANDARD_ROLES, StorageView, TasksView, WorktreeView,
+  AgentsView, ApprovalsView, AuditView, ChatView, MailView, canCreatePersona, chatEntries,
+  newPersonaRoleOptions, PreMergeView, ProjectView, SessionsView, STANDARD_ROLES, StorageView,
+  TasksView, WorktreeView,
 } from './components.tsx';
+import { WORKSPACE_TABS, matchShortcut } from './shortcuts.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -74,6 +76,28 @@ const snapshots: Snapshots = {
     dataRoot: '/tmp/artinarey',
     projects: [{ id: 'project-1', name: 'Artinarey', storeDir: '/tmp/artinarey/store', bytes: 1024, freeBytes: 512 }],
   },
+  agents: [{
+    id: 'agent-1', name: 'Dev Zero', role: 'dev0', projectId: 'project-1',
+    homeWorktreeId: 'worktree-1', currentWorktreeId: 'worktree-1', running: true,
+    sessionId: 'session-1', lockState: 'locked', queuePosition: null, todo: 'Ship the gate',
+  }, {
+    id: 'agent-2', name: 'Dev One', role: 'dev1', projectId: 'project-1',
+    homeWorktreeId: 'worktree-2', currentWorktreeId: 'worktree-2', running: false,
+    sessionId: null, lockState: 'queued', queuePosition: 1, todo: 'Wait for lock',
+  }],
+  locks: [
+    { worktreeId: 'worktree-1', holder: 'agent-1', state: 'locked', queued: 1, master: false },
+    { worktreeId: 'worktree-2', holder: 'agent-2', state: 'queued', queued: 1, master: true },
+  ],
+  queue: [{
+    id: 'queue-1', projectId: 'project-1', worktreeId: 'worktree-2',
+    personaId: 'agent-2', personaName: 'Dev One', role: 'dev1',
+    mailId: 'mail-1', createdAt: '2026-11-25T10:00:00.000Z', position: 1,
+  }],
+  pendingWakes: [{
+    personaId: 'agent-0', name: 'Senior Dev', role: 'senior-dev',
+    worktreeId: 'worktree-0', mailId: 'mail-1', createdAt: '2026-11-25T10:05:00.000Z',
+  }],
 };
 
 /** Server rendering must never touch the daemon, so any call is a test failure. */
@@ -107,6 +131,7 @@ function renderAppView(state?: ScopeState): string {
     onSection: () => {},
     onChooseProject: () => {},
     onChooseRecipient: () => {},
+    onChooseReader: () => {},
     onRefresh: () => {},
     onActionError: () => {},
     onNotice: () => {},
@@ -114,19 +139,19 @@ function renderAppView(state?: ScopeState): string {
   }));
 }
 
-test('the full window renders real state, controls and the four workspace tabs', () => {
+test('the full window renders real state, controls and the five workspace tabs', () => {
   const html = renderApp();
   for (const value of ['Artinarey', 'Senior Dev', 'Dev Zero', 'Dev One', 'Ship the gate',
     '1,073,741,824', '536,870,912', 'worktree-1', '/tmp/artinarey/store']) {
     assert.ok(html.includes(value), `${value} is visible`);
   }
   for (const label of ['Overview', 'Chat', 'Approvals', 'Storage',
-    'Tasks &amp; leases', 'Sessions', 'Pre-merge', 'Audit', 'Add project', 'New worktree',
+    'Tasks &amp; leases', 'Sessions', 'Pre-merge', 'Audit', 'Agents', 'Add project', 'New worktree',
     'New persona', 'Adopt', 'Reconnect MCP']) {
     assert.ok(html.includes(label), `${label} is present`);
   }
-  assert.equal(html.match(/role="tab"/g)?.length, 4);
-  assert.equal(html.match(/<select\b/g)?.length, 2);
+  assert.equal(html.match(/role="tab"/g)?.length, 5);
+  assert.equal(html.match(/<select\b/g)?.length, 3);
   assert.ok(html.includes('logo-dark.svg'), 'the transparent in-app mark is used');
   assert.doesNotMatch(html, /#0d1117|#161b22|#30363d/);
   assert.match(html, /role="switch"/);
@@ -208,7 +233,11 @@ test('project and worktree rows expose remove and delete controls with distinct 
   assert.match(projects, /Delete<\/span>/);
 
   const worktrees = renderView(createElement(WorktreeView, {
-    rows: snapshots.worktrees, onRemove: () => {}, onDelete: () => {},
+    rows: snapshots.worktrees,
+    masterLocks: {},
+    onMasterLock: () => {},
+    onRemove: () => {},
+    onDelete: () => {},
   }));
   assert.match(worktrees, /aria-label="Remove worktree/);
   assert.match(worktrees, /aria-label="Delete worktree/);
@@ -263,7 +292,8 @@ test('createApi invokes only the daemon_call command for every feature', async (
   const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
   const rowMethods = new Set([
     'gui.projects', 'gui.personas', 'gui.worktrees', 'gui.mail', 'gui.tasks', 'gui.leases',
-    'gui.sessions', 'gui.preMerge', 'gui.audit', 'gui.approvals',
+    'gui.sessions', 'gui.preMerge', 'gui.audit', 'gui.approvals', 'gui.agents', 'gui.locks',
+    'gui.queue', 'gui.pendingWakes',
   ]);
   const invoke: InvokeFn = async (command, args) => {
     calls.push({ command, args });
@@ -304,8 +334,25 @@ test('createApi invokes only the daemon_call command for every feature', async (
   await api.deleteProject('project-1');
   await api.chatThread('project-1', 'dev0');
   await api.chatNewSession('project-1', 'dev0', true);
+  await api.agents('project-1');
+  await api.locks('project-1');
+  await api.masterLock('project-1', 'worktree-1', true);
+  await api.queue('project-1');
+  await api.queueMove('project-1', 'queue-1', 0);
+  await api.queueJump('project-1', 'queue-1');
+  await api.queueCancel('project-1', 'queue-1');
+  await api.pendingWakes('project-1');
+  await api.startPendingWake('project-1', 'agent-1');
+  await api.renamePersona('project-1', 'agent-1', 'Dev Renamed');
+  await api.editTodo('project-1', 'agent-1', 'New todo');
+  await api.agentStop('project-1', 'agent-1');
+  await api.agentRestart('project-1', 'agent-1');
+  await api.agentNewSession('project-1', 'agent-1');
+  await api.mailRead('project-1', 'mail-1', true, 'agent-1');
+  await api.mailDelete('project-1', 'mail-1');
+  await api.mailEdit('project-1', 'mail-1', { subject: 'New subject', body: 'New body' });
 
-  assert.equal(calls.length, 33);
+  assert.equal(calls.length, 50);
   assert.deepEqual([...new Set(calls.map((call) => call.command))], ['daemon_call']);
   assert.deepEqual(calls[18], {
     command: 'daemon_call', args: {
@@ -336,13 +383,32 @@ test('createApi invokes only the daemon_call command for every feature', async (
   assert.deepEqual(calls[20], {
     command: 'daemon_call', args: { method: 'gui.storage', params: {} },
   });
-  assert.deepEqual(calls.slice(27), [
+  assert.deepEqual(calls.slice(27, 33), [
     { command: 'daemon_call', args: { method: 'gui.removeWorktree', params: { projectId: 'project-1', worktreeId: 'worktree-1' } } },
     { command: 'daemon_call', args: { method: 'gui.deleteWorktree', params: { projectId: 'project-1', worktreeId: 'worktree-1' } } },
     { command: 'daemon_call', args: { method: 'gui.removeProject', params: { projectId: 'project-1' } } },
     { command: 'daemon_call', args: { method: 'gui.deleteProject', params: { projectId: 'project-1' } } },
     { command: 'daemon_call', args: { method: 'gui.chatThread', params: { projectId: 'project-1', role: 'dev0' } } },
     { command: 'daemon_call', args: { method: 'gui.chatNewSession', params: { projectId: 'project-1', role: 'dev0', confirm: true } } },
+  ]);
+  assert.deepEqual(calls.slice(33), [
+    { command: 'daemon_call', args: { method: 'gui.agents', params: { projectId: 'project-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.locks', params: { projectId: 'project-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.masterLock', params: { projectId: 'project-1', worktreeId: 'worktree-1', enabled: true } } },
+    { command: 'daemon_call', args: { method: 'gui.queue', params: { projectId: 'project-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.queueMove', params: { projectId: 'project-1', id: 'queue-1', toIndex: 0 } } },
+    { command: 'daemon_call', args: { method: 'gui.queueJump', params: { projectId: 'project-1', id: 'queue-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.queueCancel', params: { projectId: 'project-1', id: 'queue-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.pendingWakes', params: { projectId: 'project-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.startPendingWake', params: { projectId: 'project-1', personaId: 'agent-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.renamePersona', params: { projectId: 'project-1', personaId: 'agent-1', name: 'Dev Renamed' } } },
+    { command: 'daemon_call', args: { method: 'gui.editTodo', params: { projectId: 'project-1', personaId: 'agent-1', body: 'New todo' } } },
+    { command: 'daemon_call', args: { method: 'gui.agentStop', params: { projectId: 'project-1', personaId: 'agent-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.agentRestart', params: { projectId: 'project-1', personaId: 'agent-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.agentNewSession', params: { projectId: 'project-1', personaId: 'agent-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.mailRead', params: { projectId: 'project-1', mailId: 'mail-1', read: true, personaId: 'agent-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.mailDelete', params: { projectId: 'project-1', mailId: 'mail-1' } } },
+    { command: 'daemon_call', args: { method: 'gui.mailEdit', params: { projectId: 'project-1', mailId: 'mail-1', changes: { subject: 'New subject', body: 'New body' } } } },
   ]);
 });
 
@@ -408,9 +474,13 @@ test('loadSnapshots returns data and skips scoped calls without a project', asyn
 
   const scopedCalls: string[] = [];
   const scoped = await loadSnapshots(recordingApi(scopedCalls), 'project-1', 'dev0');
-  assert.equal(scopedCalls.length, 11);
+  assert.equal(scopedCalls.length, 15);
   assert.ok(scopedCalls.includes('mail'));
   assert.ok(scopedCalls.includes('tasks'));
+  assert.ok(scopedCalls.includes('agents'));
+  assert.ok(scopedCalls.includes('locks'));
+  assert.ok(scopedCalls.includes('queue'));
+  assert.ok(scopedCalls.includes('pendingWakes'));
   assert.deepEqual(scoped.projects, snapshots.projects);
   assert.deepEqual(scoped.personas, []);
 });
@@ -507,7 +577,7 @@ test('a failed reconnect clears the notice left by an earlier success', async ()
 test('a failed scope change keeps the loaded project on the selectors', () => {
   const loaded = initialScopeState('project-1');
   const requested = scopeReducer(loaded, { type: 'chooseProject', projectId: 'project-2' });
-  assert.deepEqual(requested.loaded, { projectId: 'project-1', recipient: 'all' });
+  assert.deepEqual(requested.loaded, { projectId: 'project-1', recipient: 'all', reader: 'user' });
   const failed = scopeReducer(requested, { type: 'requestFailed' });
   assert.deepEqual(failed.loaded, loaded.loaded);
   assert.equal(failed.request, null);
@@ -520,8 +590,8 @@ test('a failed scope change keeps the loaded project on the selectors', () => {
 
 test('scope helpers derive mail recipients and typed errors', () => {
   assert.deepEqual(mailRecipientOptions(snapshots.personas), ['all', 'senior-dev', 'dev0', 'dev1']);
-  assert.deepEqual(scopedMailQuery('project-1', 'all'), { projectId: 'project-1' });
-  assert.deepEqual(scopedMailQuery('project-1', 'dev0'), { projectId: 'project-1', recipient: 'dev0' });
+  assert.deepEqual(scopedMailQuery('project-1', 'all'), { projectId: 'project-1', personaId: 'user' });
+  assert.deepEqual(scopedMailQuery('project-1', 'dev0'), { projectId: 'project-1', recipient: 'dev0', personaId: 'user' });
   assert.deepEqual(typedError({ code: 'X', message: 'y' }), { code: 'X', message: 'y' });
   assert.deepEqual(typedError('bad'), { code: 'INTERNAL_ERROR', message: 'bad' });
 });
@@ -874,12 +944,15 @@ test('frontend sources keep the webview free of credentials, ports and HTTP', ()
   const apiSource = readFileSync(join(here, 'api.ts'), 'utf8');
   const methods = [...new Set([...apiSource.matchAll(/get(?:<[^>]*>)?\('([^']+)'/g)].map((match) => match[1]))].sort();
   assert.deepEqual(methods, [
-    'approvals', 'approve', 'audit', 'autoApprove', 'chat', 'chatNewSession', 'chatThread',
-    'cloneProject', 'createPersona', 'createWorktree', 'adoptWorktree', 'deleteProject',
-    'deleteWorktree', 'leases', 'mail', 'moveDeleteOld', 'movePreflight', 'moveStart', 'moveStatus',
-    'moveUndo', 'openProject', 'personas', 'preMerge', 'projects', 'reconnectOpencode',
-    'removeProject', 'removeWorktree', 'sessions', 'setHomeWorktree', 'setStorage',
-    'stopSession', 'storage', 'tasks', 'worktrees',
+    'agentNewSession', 'agentRestart', 'agentStop', 'agents', 'approvals', 'approve', 'audit',
+    'autoApprove', 'chat', 'chatNewSession', 'chatThread', 'cloneProject', 'createPersona',
+    'createWorktree', 'adoptWorktree', 'deleteProject', 'deleteWorktree', 'editTodo', 'leases',
+    'locks', 'mail', 'mailDelete', 'mailEdit', 'mailRead', 'masterLock', 'moveDeleteOld',
+    'movePreflight', 'moveStart', 'moveStatus', 'moveUndo', 'openProject', 'pendingWakes',
+    'personas', 'preMerge', 'projects', 'queue', 'queueCancel', 'queueJump', 'queueMove',
+    'reconnectOpencode', 'removeProject', 'removeWorktree', 'renamePersona', 'sessions',
+    'setHomeWorktree', 'setStorage', 'startPendingWake', 'stopSession', 'storage', 'tasks',
+    'worktrees',
   ].sort());
   assert.doesNotMatch(apiSource, /\b(token|port|fetch|localStorage|http|rpc|apiKey|api_key)\b/i);
 
@@ -911,7 +984,7 @@ function deferred<T>(): Deferred<T> {
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function liveScope(projectId: string, version = 0) {
-  return { current: { scope: { projectId, recipient: 'all' }, version } };
+  return { current: { scope: { projectId, recipient: 'all', reader: 'user' }, version } };
 }
 
 test('a refresh started in one scope does not write snapshots or errors after the loaded scope switches', async () => {
@@ -934,7 +1007,7 @@ test('a refresh started in one scope does not write snapshots or errors after th
   refresh();
   assert.deepEqual(requests.map((request) => request.scope), ['project-1:all', 'project-1:all']);
 
-  scope.current = { scope: { projectId: 'project-2', recipient: 'all' }, version: 1 };
+  scope.current = { scope: { projectId: 'project-2', recipient: 'all', reader: 'user' }, version: 1 };
   requests[0].result.resolve({ ...snapshots, tasks: [] });
   requests[1].result.reject({ code: 'STALE_SCOPE', message: 'old scope' });
   await flush();
@@ -995,4 +1068,133 @@ test('a mutation refresh during a pending scope load preserves the scope change 
   retryResult.resolve(latest);
   await load;
   assert.deepEqual(written.slice(1), [latest], 'the requested scope publishes all updated collections');
+});
+
+test('Ctrl+5 selects the Agents tab', () => {
+  assert.equal(WORKSPACE_TABS[4], 'agents');
+  assert.deepEqual(matchShortcut({ key: '5', ctrlKey: true }), { type: 'tab', index: 4 });
+});
+
+test('Agents tab renders an agent row with its fields and actions', () => {
+  const calls: string[] = [];
+  const html = renderView(createElement(AgentsView, {
+    agents: snapshots.agents,
+    queue: snapshots.queue,
+    pendingWakes: snapshots.pendingWakes,
+    projects: snapshots.projects,
+    selectedAgentId: 'agent-1',
+    onSelectAgent: (id) => calls.push(`select:${id}`),
+    handlers: {
+      stop: (id) => calls.push(`stop:${id}`),
+      restart: (id) => calls.push(`restart:${id}`),
+      newSession: (id) => calls.push(`new:${id}`),
+      rename: (id) => calls.push(`rename:${id}`),
+      editTodo: (id) => calls.push(`edit:${id}`),
+      queueMove: (id, toIndex) => calls.push(`move:${id}:${toIndex}`),
+      queueJump: (id) => calls.push(`jump:${id}`),
+      queueCancel: (id) => calls.push(`cancel:${id}`),
+      startPendingWake: (id) => calls.push(`wake:${id}`),
+    },
+  }));
+  assert.match(html, /Dev Zero/);
+  assert.match(html, /dev0/);
+  assert.match(html, /Artinarey/);
+  assert.match(html, /worktree-1/);
+  assert.match(html, /running/);
+  assert.match(html, /locked/);
+  assert.match(html, /Ship the gate/);
+  assert.match(html, /Stop/);
+  assert.match(html, /Restart/);
+  assert.match(html, /New session/);
+  assert.match(html, /Rename/);
+  assert.match(html, /Edit todo/);
+  assert.match(html, /Dev One/);
+  assert.equal(calls.length, 0);
+});
+
+test('queue panel renders and its buttons call the right API method', async () => {
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  const api = {
+    agentStop: async (...args: unknown[]) => { calls.push({ method: 'agentStop', args }); return { stopped: true }; },
+    agentRestart: async (...args: unknown[]) => { calls.push({ method: 'agentRestart', args }); return { restarted: true, sessionId: 's1' }; },
+    agentNewSession: async (...args: unknown[]) => { calls.push({ method: 'agentNewSession', args }); return { started: true, sessionId: 's1' }; },
+    queueMove: async (...args: unknown[]) => { calls.push({ method: 'queueMove', args }); return { moved: true }; },
+    queueJump: async (...args: unknown[]) => { calls.push({ method: 'queueJump', args }); return { jumped: true }; },
+    queueCancel: async (...args: unknown[]) => { calls.push({ method: 'queueCancel', args }); return { cancelled: true }; },
+    startPendingWake: async (...args: unknown[]) => { calls.push({ method: 'startPendingWake', args }); return { started: true, sessionId: 's1' }; },
+  } as unknown as GuiApi;
+  const ran: Array<Promise<unknown>> = [];
+  const handlers = createAgentHandlers({
+    api,
+    projectId: 'project-1',
+    run: (action) => { ran.push(Promise.resolve(action())); },
+    rename: () => {},
+    editTodo: () => {},
+  });
+  handlers.queueMove('queue-1', 0);
+  handlers.queueJump('queue-1');
+  handlers.queueCancel('queue-1');
+  handlers.startPendingWake('agent-0');
+  await Promise.all(ran);
+  assert.deepEqual(calls, [
+    { method: 'queueMove', args: ['project-1', 'queue-1', 0] },
+    { method: 'queueJump', args: ['project-1', 'queue-1'] },
+    { method: 'queueCancel', args: ['project-1', 'queue-1'] },
+    { method: 'startPendingWake', args: ['project-1', 'agent-0'] },
+  ]);
+});
+
+test('mail actions call the right API method and show a confirmation whose copy names the change', async () => {
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  const confirmations: Array<{ kind: string; name: string; success: string }> = [];
+  const api = {
+    mailRead: async (...args: unknown[]) => { calls.push({ method: 'mailRead', args }); return { id: 'mail-1', read: true }; },
+    mailDelete: async (...args: unknown[]) => { calls.push({ method: 'mailDelete', args }); return { id: 'mail-1', deleted: true }; },
+    mailEdit: async (...args: unknown[]) => { calls.push({ method: 'mailEdit', args }); return { id: 'mail-1', edited: true }; },
+  } as unknown as GuiApi;
+  const handlers = createMailHandlers({
+    api,
+    projectId: 'project-1',
+    readerId: 'user',
+    confirm: (kind, name, action, success) => {
+      confirmations.push({ kind, name, success });
+      void action();
+    },
+  });
+  const mail = snapshots.mail[0]!;
+  handlers.markRead(mail, false);
+  handlers.markRead(mail, true);
+  handlers.remove(mail);
+  handlers.saveEdit({ mailId: mail.id, subject: 'Edited', body: 'Body' });
+  await flush();
+  assert.deepEqual(confirmations.map((c) => c.kind), ['mail-unread', 'mail-read', 'mail-delete', 'mail-edit']);
+  for (const c of confirmations) {
+    const copy = confirmationCopy(c.kind as 'mail-read' | 'mail-unread' | 'mail-delete' | 'mail-edit', c.name);
+    assert.match(copy.description, new RegExp(c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+  assert.deepEqual(calls, [
+    { method: 'mailRead', args: ['project-1', 'mail-1', false, 'user'] },
+    { method: 'mailRead', args: ['project-1', 'mail-1', true, 'user'] },
+    { method: 'mailDelete', args: ['project-1', 'mail-1'] },
+    { method: 'mailEdit', args: ['project-1', 'mail-1', { subject: 'Edited', body: 'Body' }] },
+  ]);
+
+  const html = renderView(createElement(MailView, {
+    mail: snapshots.mail,
+    readers: [{ value: 'user', label: 'User' }],
+    readerId: 'user',
+    onReaderChange: () => {},
+    selectedMailId: mail.id,
+    onSelectMail: () => {},
+    draft: null,
+    onDraft: () => {},
+    handlers: {
+      markRead: () => {},
+      remove: () => {},
+      saveEdit: () => {},
+    },
+  }));
+  assert.match(html, /Mark unread|Mark read/);
+  assert.match(html, /Delete/);
+  assert.match(html, /Edit/);
 });

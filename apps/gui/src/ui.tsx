@@ -123,6 +123,34 @@ export function TextField({
   );
 }
 
+export function TextArea({
+  id, label, value, onChange, placeholder, hint, rows = 5,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  hint?: string;
+  rows?: number;
+}) {
+  return (
+    <label className="field" htmlFor={id}>
+      <span className="field-label">{label}</span>
+      <textarea
+        id={id}
+        rows={rows}
+        className="field-input field-textarea"
+        value={value}
+        placeholder={placeholder}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {hint && <span className="field-hint" id={`${id}-hint`}>{hint}</span>}
+    </label>
+  );
+}
+
 export function Select({
   id, label, value, options, onChange,
 }: {

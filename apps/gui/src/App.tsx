@@ -2,15 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { AnimatePresence, motion } from 'motion/react';
 import { Bell, ChatCircle, Gear, SquaresFour } from '@phosphor-icons/react';
 import type {
-  GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiLease, GuiMail, GuiMoveStatus,
-  GuiPersona, GuiPreMerge, GuiProject, GuiProjectSetup, GuiReconnectResult, GuiSession,
-  GuiStorage, GuiTask, GuiWorktree,
+  GuiAgent, GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiLease, GuiMail, GuiMoveStatus,
+  GuiPendingWake, GuiPersona, GuiPreMerge, GuiProject, GuiProjectSetup, GuiQueueEntry,
+  GuiReconnectResult, GuiSession, GuiStorage, GuiTask, GuiWorktree, GuiWorktreeLock,
 } from './api.ts';
 import { type DaemonError, type GuiApi, type MailQuery } from './api.ts';
 import {
-  AdoptDialog, ApprovalsView, AuditView, BlockerModal, ChatView, Logo, NewPersonaDialog,
-  NewWorktreeDialog, PersonaMissingDialog, PersonaView, PreMergeView, ProjectSetupDialog,
-  ProjectView, SessionsView, StorageView, TasksView, WorktreeView,
+  AdoptDialog, AgentsView, ApprovalsView, AuditView, BlockerModal, ChatView, EditTodoDialog, Logo,
+  MailView, NewPersonaDialog, NewWorktreeDialog, PersonaMissingDialog, PersonaView, PreMergeView,
+  ProjectSetupDialog, ProjectView, RenameAgentDialog, SessionsView, StorageView, TasksView,
+  WorktreeView, type AgentHandlers, type MailDraft, type MailHandlers,
 } from './components.tsx';
 import { Button, ErrorBanner, Modal, Select, Skeleton, TabBar, type TabItem } from './ui.tsx';
 import { useMotionTransition } from './motion.ts';
@@ -31,40 +32,61 @@ export type Snapshots = {
   audit: GuiAudit[];
   approvals: GuiApproval[];
   storage: GuiStorage | null;
+  agents: GuiAgent[];
+  locks: GuiWorktreeLock[];
+  queue: GuiQueueEntry[];
+  pendingWakes: GuiPendingWake[];
 };
 
 export type AppProps = {
   api: GuiApi;
   initial?: Partial<Snapshots>;
   initialError?: DaemonError | null;
+  initialTab?: WorkspaceTab;
 };
 
-export type Scope = { projectId: string; recipient: string };
+export type Scope = { projectId: string; recipient: string; reader: string };
 export type ScopeState = { loaded: Scope; request: Scope | null };
 export type ScopeAction =
   | { type: 'chooseProject'; projectId: string }
-  | { type: 'chooseRecipient'; recipient: string }
+  | { type: 'chooseRecipient'; recipient: string; reader: string }
+  | { type: 'chooseReader'; reader: string }
   | { type: 'loadSucceeded'; scope: Scope }
   | { type: 'requestFailed' };
 
 const ALL_RECIPIENTS = 'all';
+const USER_READER = 'user';
 const EMPTY: Snapshots = {
   projects: [], personas: [], worktrees: [], mail: [], tasks: [], leases: [],
   sessions: [], preMerge: [], audit: [], approvals: [], storage: null,
+  agents: [], locks: [], queue: [], pendingWakes: [],
 };
 
 export function initialScopeState(projectId: string): ScopeState {
-  return { loaded: { projectId, recipient: ALL_RECIPIENTS }, request: null };
+  return { loaded: { projectId, recipient: ALL_RECIPIENTS, reader: USER_READER }, request: null };
 }
 
 /** A pending or failed selection leaves the displayed scope on the last loaded snapshot. */
 export function scopeReducer(state: ScopeState, action: ScopeAction): ScopeState {
   switch (action.type) {
     case 'chooseProject':
-      return { ...state, request: { projectId: action.projectId, recipient: ALL_RECIPIENTS } };
+      return { ...state, request: { projectId: action.projectId, recipient: ALL_RECIPIENTS, reader: USER_READER } };
     case 'chooseRecipient':
       if (!state.loaded.projectId) return state;
-      return { ...state, request: { projectId: state.loaded.projectId, recipient: action.recipient } };
+      return {
+        ...state,
+        request: {
+          projectId: state.loaded.projectId, recipient: action.recipient, reader: action.reader,
+        },
+      };
+    case 'chooseReader':
+      if (!state.loaded.projectId) return state;
+      return {
+        ...state,
+        request: {
+          projectId: state.loaded.projectId, recipient: state.loaded.recipient, reader: action.reader,
+        },
+      };
     case 'loadSucceeded':
       return { loaded: action.scope, request: null };
     case 'requestFailed':
@@ -129,12 +151,31 @@ export async function createPersonaWithOutcome(
   }
 }
 
-export function scopedMailQuery(projectId: string, recipient: string): MailQuery {
-  return recipient === ALL_RECIPIENTS ? { projectId } : { projectId, recipient };
+export function scopedMailQuery(projectId: string, recipient: string, reader = USER_READER): MailQuery {
+  return recipient === ALL_RECIPIENTS
+    ? { projectId, personaId: reader }
+    : { projectId, recipient, personaId: reader };
 }
 
 export function mailRecipientOptions(personas: GuiPersona[]): string[] {
   return [ALL_RECIPIENTS, ...new Set(personas.map((persona) => persona.role).filter(Boolean))];
+}
+
+/** The reader decides whose read state the mail list shows. */
+export function mailReaderOptions(personas: GuiPersona[]): Array<{ value: string; label: string }> {
+  return [
+    { value: USER_READER, label: 'User' },
+    ...personas.map((persona) => ({ value: persona.id, label: `${persona.name} (${persona.role})` })),
+  ];
+}
+
+/** A recipient filter names one persona, so that persona reads its own mail. */
+export function mailReaderFor(personas: GuiPersona[], recipient: string, current: string): string {
+  if (recipient === ALL_RECIPIENTS) return current;
+  const found = personas.find((persona) => persona.id === recipient
+    || persona.role === recipient
+    || persona.name === recipient);
+  return found?.id ?? current;
 }
 
 export function chatPersonaRoles(personas: GuiPersona[]): string[] {
@@ -203,21 +244,30 @@ export async function sendChatToPersona(input: PersonaChatSend): Promise<boolean
 }
 
 /** Loads a full snapshot without writing it: callers decide whether it is still current. */
-export async function loadSnapshots(api: GuiApi, projectId: string, recipient: string): Promise<Snapshots> {
+export async function loadSnapshots(
+  api: GuiApi,
+  projectId: string,
+  recipient: string,
+  reader = USER_READER,
+): Promise<Snapshots> {
   if (!projectId) {
     const [projects, storage] = await Promise.all([api.projects(), api.storage()]);
     return { ...EMPTY, projects, storage };
   }
-  const [projects, personas, worktrees, mail, tasks, leases, sessions, preMerge, audit, approvals, storage] =
-    await Promise.all([
-      api.projects(), api.personas(projectId), api.worktrees(projectId),
-      api.mail(scopedMailQuery(projectId, recipient)), api.tasks(projectId),
-      api.leases(projectId), api.sessions(projectId), api.preMerge(projectId),
-      api.audit(projectId), api.approvals(projectId), api.storage(),
-    ]);
+  const [
+    projects, personas, worktrees, mail, tasks, leases, sessions, preMerge, audit, approvals,
+    storage, agents, locks, queue, pendingWakes,
+  ] = await Promise.all([
+    api.projects(), api.personas(projectId), api.worktrees(projectId),
+    api.mail(scopedMailQuery(projectId, recipient, reader)), api.tasks(projectId),
+    api.leases(projectId), api.sessions(projectId), api.preMerge(projectId),
+    api.audit(projectId), api.approvals(projectId), api.storage(),
+    api.agents(projectId), api.locks(projectId), api.queue(projectId),
+    api.pendingWakes(projectId),
+  ]);
   return {
     projects, personas, worktrees, mail, tasks, leases, sessions, preMerge,
-    audit, approvals, storage,
+    audit, approvals, storage, agents, locks, queue, pendingWakes,
   };
 }
 
@@ -255,7 +305,7 @@ export function createScopeGuard() {
  * the request was in flight, so a late action cannot overwrite a newer scope.
  */
 export function refreshLoadedScope(
-  loadAll: (projectId: string, recipient: string) => Promise<Snapshots>,
+  loadAll: (projectId: string, recipient: string, reader: string) => Promise<Snapshots>,
   liveScope: { current: LiveScope },
   setSnapshots: (next: Snapshots) => void,
   setError: (error: DaemonError) => void,
@@ -264,7 +314,7 @@ export function refreshLoadedScope(
   return () => {
     const started = liveScope.current;
     const claimed = ++seq;
-    void loadAll(started.scope.projectId, started.scope.recipient).then((next) => {
+    void loadAll(started.scope.projectId, started.scope.recipient, started.scope.reader).then((next) => {
       if (claimed !== seq || liveScope.current.version !== started.version) return;
       setSnapshots(next);
     }).catch((err) => {
@@ -287,7 +337,8 @@ type Confirmation = {
 };
 
 export type ConfirmationKind =
-  | 'worktree-remove' | 'worktree-delete' | 'project-remove' | 'project-delete' | 'chat-restart';
+  | 'worktree-remove' | 'worktree-delete' | 'project-remove' | 'project-delete' | 'chat-restart'
+  | 'mail-read' | 'mail-unread' | 'mail-delete' | 'mail-edit';
 
 export function confirmationCopy(kind: ConfirmationKind, name: string): {
   title: string; description: string; label: string;
@@ -327,7 +378,104 @@ export function confirmationCopy(kind: ConfirmationKind, name: string): {
         description: `${name} is still working. Its session will be stopped before a new one starts in the same worktree.`,
         label: 'Stop and restart',
       };
+    case 'mail-read':
+      return {
+        title: 'Mark this mail as read?',
+        description: `${name} will be marked as read for the selected reader.`,
+        label: 'Mark read',
+      };
+    case 'mail-unread':
+      return {
+        title: 'Mark this mail as unread?',
+        description: `${name} will be marked as unread for the selected reader.`,
+        label: 'Mark unread',
+      };
+    case 'mail-delete':
+      return {
+        title: 'Delete this mail permanently?',
+        description: `${name} will be deleted from the store. This cannot be undone.`,
+        label: 'Delete mail',
+      };
+    case 'mail-edit':
+      return {
+        title: 'Save this mail edit?',
+        description: `${name} will be rewritten in place. Its id and addressing stay the same.`,
+        label: 'Save edit',
+      };
   }
+}
+
+export type ConfirmRequest = (
+  kind: ConfirmationKind,
+  name: string,
+  action: () => Promise<unknown>,
+  success: string,
+) => void;
+
+/** Every mail change goes through the confirmation the user has to accept. */
+export function createMailHandlers(input: {
+  api: GuiApi;
+  projectId: string;
+  readerId: string;
+  confirm: ConfirmRequest;
+}): MailHandlers {
+  return {
+    markRead: (mail, read) => input.confirm(
+      read ? 'mail-read' : 'mail-unread',
+      mail.subject,
+      () => input.api.mailRead(input.projectId, mail.id, read, input.readerId),
+      read ? 'Mail marked as read.' : 'Mail marked as unread.',
+    ),
+    remove: (mail) => input.confirm(
+      'mail-delete',
+      mail.subject,
+      () => input.api.mailDelete(input.projectId, mail.id),
+      'Mail deleted.',
+    ),
+    saveEdit: (draft) => input.confirm(
+      'mail-edit',
+      draft.subject,
+      () => input.api.mailEdit(input.projectId, draft.mailId, {
+        subject: draft.subject,
+        ...(draft.body.trim() ? { body: draft.body } : {}),
+      }),
+      'Mail edited.',
+    ),
+  };
+}
+
+export function createAgentHandlers(input: {
+  api: GuiApi;
+  projectId: string;
+  run: (action: () => Promise<unknown>, success?: string) => void;
+  rename: (personaId: string) => void;
+  editTodo: (personaId: string) => void;
+}): AgentHandlers {
+  return {
+    stop: (personaId) => input.run(
+      () => input.api.agentStop(input.projectId, personaId), 'Agent stopped.',
+    ),
+    restart: (personaId) => input.run(
+      () => input.api.agentRestart(input.projectId, personaId), 'Agent restarted.',
+    ),
+    newSession: (personaId) => input.run(
+      () => input.api.agentNewSession(input.projectId, personaId), 'New session started.',
+    ),
+    rename: (personaId) => input.rename(personaId),
+    editTodo: (personaId) => input.editTodo(personaId),
+    queueMove: (id, toIndex) => input.run(
+      () => input.api.queueMove(input.projectId, id, toIndex), 'Queue reordered.',
+    ),
+    queueJump: (id) => input.run(
+      () => input.api.queueJump(input.projectId, id), 'Queue entry moved to the front.',
+    ),
+    queueCancel: (id) => input.run(
+      () => input.api.queueCancel(input.projectId, id), 'Queue entry cancelled.',
+    ),
+    startPendingWake: (personaId) => input.run(
+      () => input.api.startPendingWake(input.projectId, personaId), 'Pending wake started.',
+    ),
+  };
 }
 
 function parseBlocker(error: DaemonError): Blocker | null {
@@ -338,7 +486,8 @@ function parseBlocker(error: DaemonError): Blocker | null {
 
 export function AppView({
   api, snapshots, loadedScope, error, notice, loading, scopeLoading, section, onSection,
-  onChooseProject, onChooseRecipient, onRefresh, onActionError, onNotice, onReconnect,
+  onChooseProject, onChooseRecipient, onChooseReader, onRefresh, onActionError, onNotice,
+  onReconnect, initialTab = 'tasks',
 }: {
   api: GuiApi;
   snapshots: Snapshots;
@@ -351,13 +500,15 @@ export function AppView({
   onSection: (section: Section) => void;
   onChooseProject: (projectId: string) => void;
   onChooseRecipient: (recipient: string) => void;
+  onChooseReader: (reader: string) => void;
   onRefresh: () => void;
   onActionError: (error: DaemonError) => void;
   onNotice: (message: string | null) => void;
   onReconnect: () => void;
+  initialTab?: WorkspaceTab;
 }) {
   const transition = useMotionTransition('spring');
-  const [tab, setTab] = useState<TabValue>('tasks');
+  const [tab, setTab] = useState<TabValue>(initialTab);
   const [repliesByRole, setRepliesByRole] = useState<ChatRepliesByRole>({});
   const [chatBusy, setChatBusy] = useState(false);
   const [chatFocusSignal, setChatFocusSignal] = useState(0);
@@ -379,6 +530,11 @@ export function AppView({
   const pendingChatDecide = useRef<PendingChatDecide | null>(null);
   const [blocker, setBlocker] = useState<Blocker | null>(null);
   const [move, setMove] = useState<GuiMoveStatus | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState('');
+  const [selectedMailId, setSelectedMailId] = useState('');
+  const [mailDraft, setMailDraft] = useState<MailDraft | null>(null);
+  const [renameAgent, setRenameAgent] = useState<{ id: string; name: string } | null>(null);
+  const [todoAgent, setTodoAgent] = useState<{ id: string; todo: string } | null>(null);
 
   const selectedProject = snapshots.projects.find((p) => p.id === loadedScope.projectId)
     ?? snapshots.projects[0];
@@ -386,8 +542,14 @@ export function AppView({
   const chatProjectGeneration = useRef(0);
   const pending = approvalsPending(snapshots.approvals);
   const visibleMove = move && move.projectId === projectId ? move : null;
+  const selectedAgent = snapshots.agents.find((agent) => agent.id === selectedAgentId)
+    ?? snapshots.agents[0] ?? null;
+  const selectedMail = snapshots.mail.find((mail) => mail.id === selectedMailId)
+    ?? snapshots.mail[0] ?? null;
+  const masterLocks = Object.fromEntries(snapshots.locks.map((lock) => [lock.worktreeId, lock.master]));
   const modalOpen = setup || newWorktree || newPersona || pendingChat !== null
-    || adopt || blocker !== null || confirmation !== null;
+    || adopt || blocker !== null || confirmation !== null
+    || renameAgent !== null || todoAgent !== null;
 
   useLayoutEffect(() => () => { chatProjectGeneration.current += 1; }, [projectId]);
 
@@ -431,28 +593,9 @@ export function AppView({
     return () => { active = false; window.clearInterval(timer); };
   }, [api, section, projectId, chatRole]);
 
-  const shortcutHandler = useMemo(() => createShortcutHandler({
-    nextTab: () => setTab((current) => cycleWorkspaceTab(current, 1)),
-    previousTab: () => setTab((current) => cycleWorkspaceTab(current, -1)),
-    selectTab: (index) => {
-      const next = WORKSPACE_TABS[index];
-      if (next) setTab(next);
-    },
-    focusChat: () => {
-      onSection('chat');
-      setChatFocusSignal(nextChatFocusSignal);
-    },
-    reconnect: onReconnect,
-  }, () => modalOpen), [modalOpen, onSection, onReconnect]);
-
   const chatFocusHandled = useCallback(() => {
     setChatFocusSignal(consumeChatFocusSignal);
   }, []);
-
-  useEffect(() => {
-    window.addEventListener('keydown', shortcutHandler);
-    return () => window.removeEventListener('keydown', shortcutHandler);
-  }, [shortcutHandler]);
 
   async function run(action: () => Promise<unknown>, success?: string) {
     setBusy(true);
@@ -502,6 +645,62 @@ export function AppView({
       setConfirmation({ ...confirmationCopy(kind, name), action, success });
     });
   }
+
+  const mailHandlers = createMailHandlers({
+    api,
+    projectId,
+    readerId: loadedScope.reader,
+    confirm: requestConfirmation,
+  });
+
+  const agentHandlers = createAgentHandlers({
+    api,
+    projectId,
+    run: (action, success) => { void run(action, success); },
+    rename: (personaId) => {
+      const agent = snapshots.agents.find((row) => row.id === personaId);
+      setRenameAgent({ id: personaId, name: agent?.name ?? '' });
+    },
+    editTodo: (personaId) => {
+      const agent = snapshots.agents.find((row) => row.id === personaId);
+      setTodoAgent({ id: personaId, todo: agent?.todo ?? '' });
+    },
+  });
+
+  const shortcutHandler = useMemo(() => createShortcutHandler({
+    nextTab: () => setTab((current) => cycleWorkspaceTab(current, 1)),
+    previousTab: () => setTab((current) => cycleWorkspaceTab(current, -1)),
+    selectTab: (index) => {
+      const next = WORKSPACE_TABS[index];
+      if (next) setTab(next);
+    },
+    focusChat: () => {
+      onSection('chat');
+      setChatFocusSignal(nextChatFocusSignal);
+    },
+    reconnect: onReconnect,
+    newSession: () => {
+      if (selectedAgent) agentHandlers.newSession(selectedAgent.id);
+    },
+    toggleRead: () => {
+      if (selectedMail) mailHandlers.markRead(selectedMail, !selectedMail.read);
+    },
+    editMail: () => {
+      if (selectedMail) {
+        setMailDraft({ mailId: selectedMail.id, subject: selectedMail.subject, body: '' });
+      }
+    },
+    deleteMail: () => {
+      if (selectedMail) mailHandlers.remove(selectedMail);
+    },
+  }, () => modalOpen), [
+    modalOpen, onSection, onReconnect, agentHandlers, mailHandlers, selectedAgent, selectedMail,
+  ]);
+
+  useEffect(() => {
+    window.addEventListener('keydown', shortcutHandler);
+    return () => window.removeEventListener('keydown', shortcutHandler);
+  }, [shortcutHandler]);
 
   async function reloadChatThread(id: string, role: string) {
     const generation = chatProjectGeneration.current;
@@ -580,6 +779,19 @@ export function AppView({
     {
       value: 'audit', label: 'Audit',
       content: <AuditView rows={snapshots.audit} />,
+    },
+    {
+      value: 'agents', label: 'Agents', badge: snapshots.queue.length,
+      content: <AgentsView
+        agents={snapshots.agents}
+        queue={snapshots.queue}
+        pendingWakes={snapshots.pendingWakes}
+        projects={snapshots.projects}
+        selectedAgentId={selectedAgent?.id ?? ''}
+        onSelectAgent={setSelectedAgentId}
+        handlers={agentHandlers}
+        busy={busy}
+      />,
     },
   ];
 
@@ -705,7 +917,12 @@ export function AppView({
                   <PersonaView rows={snapshots.personas} onNew={() => setNewPersona(true)} />
                   <WorktreeView
                     rows={snapshots.worktrees}
+                    masterLocks={masterLocks}
                     busy={busy}
+                    onMasterLock={(worktreeId, enabled) => void run(
+                      () => api.masterLock(projectId, worktreeId, enabled),
+                      `Master lock ${enabled ? 'enabled' : 'disabled'}.`,
+                    )}
                     onRemove={(id) => {
                       const name = snapshots.worktrees.find((row) => row.id === id)?.path ?? id;
                       void requestConfirmation(
@@ -720,6 +937,18 @@ export function AppView({
                         () => api.deleteWorktree(projectId, id), `Worktree ${name} deleted.`,
                       );
                     }}
+                  />
+                  <MailView
+                    mail={snapshots.mail}
+                    readers={mailReaderOptions(snapshots.personas)}
+                    readerId={loadedScope.reader}
+                    onReaderChange={onChooseReader}
+                    selectedMailId={selectedMail?.id ?? ''}
+                    onSelectMail={setSelectedMailId}
+                    draft={mailDraft}
+                    onDraft={setMailDraft}
+                    handlers={mailHandlers}
+                    busy={busy}
                   />
                 </>
               )}
@@ -851,6 +1080,30 @@ export function AppView({
         onOpenChange={setAdopt}
         onAdopt={(path) => void run(() => api.adoptWorktree(projectId, path), 'Worktree adopted.')}
       />
+      <RenameAgentDialog
+        open={renameAgent !== null}
+        name={renameAgent?.name ?? ''}
+        onName={(name) => setRenameAgent((current) => current ? { ...current, name } : current)}
+        onCancel={() => setRenameAgent(null)}
+        onSave={() => {
+          const target = renameAgent;
+          if (!target || !target.name.trim()) return;
+          setRenameAgent(null);
+          void run(() => api.renamePersona(projectId, target.id, target.name.trim()), 'Agent renamed.');
+        }}
+      />
+      <EditTodoDialog
+        open={todoAgent !== null}
+        todo={todoAgent?.todo ?? ''}
+        onTodo={(todo) => setTodoAgent((current) => current ? { ...current, todo } : current)}
+        onCancel={() => setTodoAgent(null)}
+        onSave={() => {
+          const target = todoAgent;
+          if (!target || !target.todo.trim()) return;
+          setTodoAgent(null);
+          void run(() => api.editTodo(projectId, target.id, target.todo), 'Todo saved.');
+        }}
+      />
       <Modal
         open={confirmation !== null}
         onOpenChange={(open) => { if (!open) finishConfirmation(false); }}
@@ -889,7 +1142,7 @@ function approvalsPending(rows: GuiApproval[]): number {
   return rows.filter((row) => row.status === 'pending').length;
 }
 
-export function App({ api, initial, initialError }: AppProps) {
+export function App({ api, initial, initialError, initialTab }: AppProps) {
   const [snapshots, setSnapshots] = useState<Snapshots>({ ...EMPTY, ...initial });
   const [error, setError] = useState<DaemonError | null>(initialError ?? null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -906,7 +1159,7 @@ export function App({ api, initial, initialError }: AppProps) {
   const liveScope = useRef<LiveScope>({ scope: scopeState.loaded, version: 0 });
 
   const loadAll = useCallback(
-    (projectId: string, recipient: string) => loadSnapshots(api, projectId, recipient),
+    (projectId: string, recipient: string, reader: string) => loadSnapshots(api, projectId, recipient, reader),
     [api],
   );
 
@@ -925,9 +1178,9 @@ export function App({ api, initial, initialError }: AppProps) {
         const projects = await api.projects();
         const projectId = projects[0]?.id ?? '';
         if (!active || !scopeGuard.current.isCurrent(seq)) return;
-        const next = await loadAll(projectId, ALL_RECIPIENTS);
+        const next = await loadAll(projectId, ALL_RECIPIENTS, USER_READER);
         if (!active || !scopeGuard.current.isCurrent(seq)) return;
-        publishScope({ projectId, recipient: ALL_RECIPIENTS }, next);
+        publishScope({ projectId, recipient: ALL_RECIPIENTS, reader: USER_READER }, next);
       } catch (err) {
         if (active) setError(typedError(err));
       } finally {
@@ -945,7 +1198,7 @@ export function App({ api, initial, initialError }: AppProps) {
     void scopeGuard.current.loadRequested(
       seq,
       () => active,
-      () => loadAll(scopeRequest.projectId, scopeRequest.recipient),
+      () => loadAll(scopeRequest.projectId, scopeRequest.recipient, scopeRequest.reader),
       (next) => {
         setScopeLoading(false);
         setError(null);
@@ -991,11 +1244,17 @@ export function App({ api, initial, initialError }: AppProps) {
       section={section}
       onSection={setSection}
       onChooseProject={(projectId) => dispatchScope({ type: 'chooseProject', projectId })}
-      onChooseRecipient={(recipient) => dispatchScope({ type: 'chooseRecipient', recipient })}
+      onChooseRecipient={(recipient) => dispatchScope({
+        type: 'chooseRecipient',
+        recipient,
+        reader: mailReaderFor(snapshots.personas, recipient, scopeState.loaded.reader),
+      })}
+      onChooseReader={(reader) => dispatchScope({ type: 'chooseReader', reader })}
       onRefresh={refresh}
       onActionError={clearError}
       onNotice={setNotice}
       onReconnect={reconnect}
+      initialTab={initialTab}
     />
   );
 }
