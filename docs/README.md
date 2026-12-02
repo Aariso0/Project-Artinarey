@@ -23,3 +23,7 @@
 - [0015-binding-and-queue.md](decisions/0015-binding-and-queue.md)
 - [0016-unknown-recipients-and-user-edits.md](decisions/0016-unknown-recipients-and-user-edits.md)
 - [0017-todo-tool-and-agents-tab.md](decisions/0017-todo-tool-and-agents-tab.md)
+- [0018-fallback-poll-reads-child-sessions.md](decisions/0018-fallback-poll-reads-child-sessions.md)
+- [0019-several-personas-per-role.md](decisions/0019-several-personas-per-role.md)
+- [0020-gui-mail-read-state.md](decisions/0020-gui-mail-read-state.md)
+- [0021-stop-and-hard-stop.md](decisions/0021-stop-and-hard-stop.md)

@@ -21,3 +21,7 @@ Read this file before searching the rest of `docs/`.
 | [0015-binding-and-queue](decisions/0015-binding-and-queue.md) | What the binding means now and how the wake queue works. |
 | [0016-unknown-recipients-and-user-edits](decisions/0016-unknown-recipients-and-user-edits.md) | How mail to an unknown persona and user mail edits behave. |
 | [0017-todo-tool-and-agents-tab](decisions/0017-todo-tool-and-agents-tab.md) | How agents read their todo and where personas are managed. |
+| [0018-fallback-poll-reads-child-sessions](decisions/0018-fallback-poll-reads-child-sessions.md) | Why the idle poll also checks vendor child sessions. |
+| [0019-several-personas-per-role](decisions/0019-several-personas-per-role.md) | Why projects may have several personas per role and names are unique. |
+| [0020-gui-mail-read-state](decisions/0020-gui-mail-read-state.md) | Why the GUI mail list carries one read boolean per row. |
+| [0021-stop-and-hard-stop](decisions/0021-stop-and-hard-stop.md) | Why stop is an interrupt and hard stop is for deletion. |
