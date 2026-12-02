@@ -51,7 +51,7 @@ function isControl(method: string): boolean {
 
 const SUPERVISOR_METHODS = new Set([
   'approvals', 'approval_status', 'approve', 'auto_approve', 'sessions', 'stop_session',
-  'evaluate_permission',
+  'evaluate_permission', 'session_idle', 'idle_hook',
 ]);
 
 export function isSupervisorMethod(method: string): boolean {
