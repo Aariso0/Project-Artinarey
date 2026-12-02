@@ -215,7 +215,9 @@ test('project and worktree rows expose remove and delete controls with distinct 
 
 test('destructive confirmations say which folders survive or are deleted', () => {
   assert.match(confirmationCopy('worktree-remove', '/tmp/wt').description, /folder and Git worktree stay/i);
+  assert.match(confirmationCopy('worktree-remove', '/tmp/wt').description, /unassigned/i);
   assert.match(confirmationCopy('worktree-delete', '/tmp/wt').description, /deleted/i);
+  assert.match(confirmationCopy('worktree-delete', '/tmp/wt').description, /unassigned/i);
   assert.match(confirmationCopy('project-remove', 'Demo').description, /folders stay on disk/i);
   assert.match(confirmationCopy('project-delete', 'Demo').description, /worktrees and its store/i);
   assert.equal(confirmationCopy('project-delete', 'Demo').label, 'Delete project');
@@ -640,7 +642,7 @@ test('actions confirm destructive work before calling the daemon', () => {
 test('Chat polls the real thread and confirms a busy restart', () => {
   const source = readFileSync(join(here, 'App.tsx'), 'utf8');
   assert.match(source, /api\.chatThread\(projectId, chatRole\)/);
-  assert.match(source, /api\.chatNewSession\(/);
+  assert.match(source, /api\.chatNewSession\(id, role, confirm\)/);
   assert.match(source, /'chat-restart', role/);
   assert.match(source, /'NEEDS_CONFIRMATION'/);
 });

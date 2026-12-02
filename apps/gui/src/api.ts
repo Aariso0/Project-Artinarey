@@ -110,9 +110,7 @@ export type GuiApi = {
   createPersona(projectId: string, role: string, name?: string): Promise<{ id: string }>;
   chat(projectId: string, message: string, role: string, sessionId?: string): Promise<GuiChatReply>;
   chatThread(projectId: string, role: string): Promise<GuiChatThread>;
-  chatNewSession(
-    projectId: string, role: string, confirm: boolean, worktreeId?: string,
-  ): Promise<GuiChatReply>;
+  chatNewSession(projectId: string, role: string, confirm: boolean): Promise<GuiChatReply>;
   reconnectOpencode(): Promise<GuiReconnectResult>;
   storage(): Promise<GuiStorage>;
   setStorage(dataRoot: string): Promise<{ dataRoot: string }>;
@@ -220,10 +218,8 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
         projectId, message, role, ...(sessionId ? { sessionId } : {}),
       }),
     chatThread: (projectId, role) => get<GuiChatThread>('chatThread', { projectId, role }),
-    chatNewSession: (projectId, role, confirm, worktreeId) =>
-      get('chatNewSession', {
-        projectId, role, confirm, ...(worktreeId ? { worktreeId } : {}),
-      }),
+    chatNewSession: (projectId, role, confirm) =>
+      get('chatNewSession', { projectId, role, confirm }),
     reconnectOpencode: () => get<GuiReconnectResult>('reconnectOpencode'),
     storage: () => get<GuiStorage>('storage'),
     setStorage: (dataRoot) => get('setStorage', { dataRoot }),

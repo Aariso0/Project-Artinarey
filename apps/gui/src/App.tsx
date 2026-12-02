@@ -296,13 +296,17 @@ export function confirmationCopy(kind: ConfirmationKind, name: string): {
     case 'worktree-remove':
       return {
         title: 'Remove worktree from Artinarey?',
-        description: `${name} will be unregistered. Its folder and Git worktree stay on disk.`,
+        description:
+          `${name} will be unregistered. Its folder and Git worktree stay on disk. `
+          + 'Personas homed here are unassigned.',
         label: 'Remove worktree',
       };
     case 'worktree-delete':
       return {
         title: 'Delete worktree folder?',
-        description: `${name} and its Artinarey registration will be deleted. This cannot be undone.`,
+        description:
+          `${name} and its Artinarey registration will be deleted. This cannot be undone. `
+          + 'Personas homed here are unassigned.',
         label: 'Delete worktree',
       };
     case 'project-remove':
@@ -513,9 +517,7 @@ export function AppView({
     const generation = chatProjectGeneration.current;
     setChatBusy(true);
     try {
-      const reply = await api.chatNewSession(
-        id, role, confirm, chatThreadState.sessionId ?? undefined,
-      );
+      const reply = await api.chatNewSession(id, role, confirm);
       if (chatProjectGeneration.current === generation) {
         setRepliesByRole((current) => appendChatReply(current, role, reply));
         await reloadChatThread(id, role);
