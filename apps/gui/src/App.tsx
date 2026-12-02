@@ -687,7 +687,9 @@ export function AppView({
     },
     editMail: () => {
       if (selectedMail) {
-        setMailDraft({ mailId: selectedMail.id, subject: selectedMail.subject, body: '' });
+        setMailDraft((current) => current?.mailId === selectedMail.id
+          ? current
+          : { mailId: selectedMail.id, subject: selectedMail.subject, body: '' });
       }
     },
     deleteMail: () => {
