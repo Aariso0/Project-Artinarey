@@ -14,3 +14,4 @@
 - [0006-chat-persona-scope.md](decisions/0006-chat-persona-scope.md)
 - [0007-chat-thread-and-thinking.md](decisions/0007-chat-thread-and-thinking.md)
 - [0008-chat-new-session.md](decisions/0008-chat-new-session.md)
+- [0009-worktree-persona-detach.md](decisions/0009-worktree-persona-detach.md)

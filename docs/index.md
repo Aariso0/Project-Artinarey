@@ -12,3 +12,4 @@ Read this file before searching the rest of `docs/`.
 | [0006-chat-persona-scope](decisions/0006-chat-persona-scope.md) | Which personas the Chat selector shows. |
 | [0007-chat-thread-and-thinking](decisions/0007-chat-thread-and-thinking.md) | Where Chat replies and thinking state come from. |
 | [0008-chat-new-session](decisions/0008-chat-new-session.md) | How a Chat session is restarted in the same worktree. |
+| [0009-worktree-persona-detach](decisions/0009-worktree-persona-detach.md) | What happens to personas when a worktree is removed or deleted. |
