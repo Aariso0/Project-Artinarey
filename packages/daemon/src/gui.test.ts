@@ -9,7 +9,7 @@ import {
   appendJournal, appendSession, buildIndex, CHAT_SENT_TEXT, chatAwaitingApprovalText,
   chatStartedText, createTask, ensureExcludeBlock,
   loadConfig, newId, openRegistry, readPersona, readSessions, resolveXdgPaths, serializeMail,
-  sessionLogFile, writeMarker, type SessionSummary,
+  sessionLogFile, writeMarker, writePersona, type SessionSummary,
 } from '@artinarey/core';
 import {
   handleGuiRequest, type GuiMail, type GuiPersona, type GuiProject, type GuiWorktree,
@@ -414,6 +414,35 @@ test('removeWorktree and removeProject keep folders but clear registry rows', as
   assert.deepEqual(s.registry.projects.list(), []);
 });
 
+test('removeWorktree releases a bound persona and unassigns its home', async (t) => {
+  const s = setup();
+  track(t, s);
+  mkdirSync(s.project.storeDir, { recursive: true });
+  const [seniorId, devId] = s.personaIds;
+  const [firstId, secondId] = s.worktreeIds;
+  writePersona(s.project.storeDir, seniorId!, {
+    ...readPersona(s.project.storeDir, seniorId!), home_worktree_id: firstId!,
+  });
+  writePersona(s.project.storeDir, devId!, {
+    ...readPersona(s.project.storeDir, devId!), home_worktree_id: secondId!,
+  });
+
+  const removed = await handleGuiRequest(
+    {
+      id: '1', method: 'gui.removeWorktree',
+      params: { projectId: s.project.id, worktreeId: firstId },
+    },
+    ctx(s),
+  );
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+  assert.equal(existsSync(s.worktreePaths[0]!), true);
+  assert.equal(s.registry.worktrees.list(s.project.id)
+    .some((worktree) => worktree.id === firstId), false);
+  assert.equal(s.registry.bindings.forWorktree(firstId!), undefined);
+  assert.equal(readPersona(s.project.storeDir, seniorId!).home_worktree_id, null);
+  assert.equal(readPersona(s.project.storeDir, devId!).home_worktree_id, secondId);
+});
+
 test('deleteWorktree and deleteProject remove folders and registry rows', async (t) => {
   const dir = join(tmpdir(), `artinarey-gui-delete-${newId()}`);
   const runtime = join(dir, 'runtime');
@@ -455,6 +484,11 @@ test('deleteWorktree and deleteProject remove folders and registry rows', async 
   });
   ensureExcludeBlock(join(repo, '.git'));
   writeMarker(worktreePath, project.id, worktreeId);
+  const persona = registry.personas.create({ projectId: project.id, role: 'dev0', name: 'Dev Zero' });
+  registry.bindings.bind(persona.id, worktreeId);
+  writePersona(storeDir, persona.id, {
+    ...readPersona(storeDir, persona.id), home_worktree_id: worktreeId,
+  });
   const rpc = { registry, paths };
 
   const removed = await handleGuiRequest(
@@ -467,6 +501,8 @@ test('deleteWorktree and deleteProject remove folders and registry rows', async 
   assert.equal(removed.ok, true, JSON.stringify(removed));
   assert.equal(existsSync(worktreePath), false);
   assert.deepEqual(registry.worktrees.list(project.id), []);
+  assert.equal(registry.bindings.forWorktree(worktreeId), undefined);
+  assert.equal(readPersona(storeDir, persona.id).home_worktree_id, null);
 
   const deleted = await handleGuiRequest(
     { id: '2', method: 'gui.deleteProject', params: { projectId: project.id } }, rpc,

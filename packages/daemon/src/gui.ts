@@ -7,8 +7,8 @@ import {
   readSessions, readTasks,
   rehomePersona, resolveRepo, saveConfig, sessionLogFile, setAutoApprove,
   adoptWorktree as coreAdoptWorktree, createWorktree as coreCreateWorktree, planWorktree,
-  cloneProjectInto, deleteProject, registerProjectAt, removeWorktree, unregisterProject,
-  unregisterWorktree, uncoveredFiles, type Project, type Registry,
+  cloneProjectInto, deleteProject, detachWorktreePersonas, registerProjectAt, removeWorktree,
+  unregisterProject, unregisterWorktree, uncoveredFiles, type Project, type Registry,
   type SessionSummary, type XdgPaths,
 } from '@artinarey/core';
 import {
@@ -625,6 +625,7 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const worktreeId = str(params.worktreeId);
         if (!worktreeId) throw new ArtinareyError('INVALID_INPUT', 'removeWorktree needs a worktree');
         await stopRunningSessions(ctx, project.id, worktreeId);
+        detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
         return ok(request.id, unregisterWorktree(ctx.registry, project.id, worktreeId));
       }
       case 'gui.deleteWorktree': {
@@ -632,6 +633,7 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const worktreeId = str(params.worktreeId);
         if (!worktreeId) throw new ArtinareyError('INVALID_INPUT', 'deleteWorktree needs a worktree');
         await stopRunningSessions(ctx, project.id, worktreeId);
+        detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
         return ok(request.id, removeWorktree(ctx.registry, project.id, worktreeId));
       }
       case 'gui.removeProject': {
