@@ -781,17 +781,20 @@ export class SessionSupervisor {
     if (worktreeId && worktreeId !== session.worktreeId) {
       return fail('INVALID_INPUT', 'restart must use the latest session worktree');
     }
-    let status: OpencodeSessionStatus = 'idle';
+    let status: OpencodeSessionStatus | 'unknown' = 'idle';
     if (session.vendorSessionId) {
       try {
         const state = await this.adapter.ensureServe();
         status = await this.adapter.readSessionStatus(state, session.vendorSessionId);
       } catch {
-        status = 'idle';
+        status = 'unknown';
       }
     }
-    if ((status === 'busy' || status === 'retry') && !confirmed) {
-      return fail('NEEDS_CONFIRMATION', `session ${session.id} is ${status}; confirm restart`);
+    if ((status === 'busy' || status === 'retry' || status === 'unknown') && !confirmed) {
+      const reason = status === 'unknown'
+        ? `session ${session.id} status could not be read; confirm restart`
+        : `session ${session.id} is ${status}; confirm restart`;
+      return fail('NEEDS_CONFIRMATION', reason);
     }
     const stopped = await this.stopSession(session.id);
     if (!stopped) return fail('STORE_OFFLINE', `could not stop session ${session.id}`);
