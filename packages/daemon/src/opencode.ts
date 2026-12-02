@@ -303,6 +303,21 @@ export class OpencodeAdapter {
     return status === 'busy' || status === 'idle' || status === 'retry' ? status : 'unknown';
   }
 
+  /** Child sessions are the subagents; a busy child keeps the parent busy. */
+  async readBusyChildren(state: ServeState, sessionId: string): Promise<string[]> {
+    const result = await this.request(
+      state, `/api/session?parentID=${encodeURIComponent(sessionId)}`, 'GET',
+    );
+    if (!Array.isArray(result)) return [];
+    return result
+      .filter((child) => {
+        const status = (child as { status?: unknown }).status;
+        return status === 'busy' || status === 'retry';
+      })
+      .map((child) => String((child as { id?: unknown }).id ?? ''))
+      .filter(Boolean);
+  }
+
   async sendPrompt(state: ServeState, sessionId: string, text: string, id?: string): Promise<void> {
     await this.request(state, `/api/session/${encodeURIComponent(sessionId)}/prompt`, 'POST', {
       ...(id ? { id } : {}), text,

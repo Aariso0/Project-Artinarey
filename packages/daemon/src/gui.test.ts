@@ -141,7 +141,7 @@ function setupAcceptance(t: TestContext): Fixture {
   return s;
 }
 
-/** GUI results are snapshots: no body, token, secret or read-state key may be present. */
+/** GUI results are snapshots: no body, token or secret key may be present. */
 function assertReadOnlyResponse(response: RpcResponse): void {
   assert.equal(response.ok, true);
   const rows: unknown = response.ok ? response.result : [];
@@ -155,7 +155,7 @@ function assertReadOnlyResponse(response: RpcResponse): void {
       for (const [field, nested] of Object.entries(value)) {
         fieldCount += 1;
         assert.doesNotMatch(field,
-          /^(body|token|secret|read|unread|isRead|readAt|read_at|readState|hasRead|.*Body|.*Token|.*Secret)$/i,
+          /^(body|token|secret|unread|isRead|readAt|read_at|readState|hasRead|.*Body|.*Token|.*Secret)$/i,
           `forbidden field: ${field}`);
         visit(nested);
       }
@@ -250,7 +250,7 @@ test('gui.projects marks a missing store offline and rejects non-gui methods', a
   assert.ok(activeProject && activeProject.bytes > 0 && activeProject.freeBytes > 0);
 });
 
-test('gui.createPersona writes a new persona and rejects duplicate roles', async (t) => {
+test('gui.createPersona writes a new persona and rejects duplicate names', async (t) => {
   const s = setup();
   track(t, s);
   const created = await handleGuiRequest({
@@ -263,14 +263,19 @@ test('gui.createPersona writes a new persona and rejects duplicate roles', async
   assert.equal(readPersona(s.project.storeDir, id).name, 'Dev Two');
   assert.equal(s.registry.personas.get(id)?.role, 'developer');
 
-  const duplicate = await handleGuiRequest({
+  const second = await handleGuiRequest({
     id: '2', method: 'gui.createPersona',
-    params: { projectId: s.project.id, role: 'developer', name: 'Duplicate' },
+    params: { projectId: s.project.id, role: 'developer', name: 'Developer B' },
+  }, ctx(s));
+  assert.equal(second.ok, true, 'a second persona may share the role');
+  const duplicate = await handleGuiRequest({
+    id: '2b', method: 'gui.createPersona',
+    params: { projectId: s.project.id, role: 'developer', name: 'Dev Two' },
   }, ctx(s));
   assert.equal(duplicate.ok, false);
   if (!duplicate.ok) {
     assert.equal(duplicate.error.code, 'INVALID_INPUT');
-    assert.match(duplicate.error.message, /role developer already exists/);
+    assert.match(duplicate.error.message, /name/i);
   }
 
   const secondSenior = await handleGuiRequest({
@@ -282,7 +287,7 @@ test('gui.createPersona writes a new persona and rejects duplicate roles', async
     assert.equal(secondSenior.error.code, 'INVALID_INPUT');
     assert.match(secondSenior.error.message, /one senior-dev persona is allowed/);
   }
-  assert.equal(s.registry.personas.list(s.project.id).filter((p) => p.role === 'developer').length, 1);
+  assert.equal(s.registry.personas.list(s.project.id).filter((p) => p.role === 'developer').length, 2);
   assert.equal(s.registry.personas.list(s.project.id).filter((p) => p.role === 'senior-dev').length, 1);
 });
 
@@ -339,7 +344,8 @@ test('gui.mail returns metadata only, newest first, with a bounded limit', async
   const rows = response.ok ? response.result as GuiMail[] : [];
   assert.equal(rows.length, 500);
   assert.deepEqual(Object.keys(rows[0]!).sort(),
-    ['cc', 'createdAt', 'from', 'id', 'kind', 'subject', 'thread', 'to'].sort());
+    ['cc', 'ccIds', 'createdAt', 'from', 'fromId', 'id', 'kind', 'read', 'subject', 'thread',
+      'to', 'toIds'].sort());
   for (let i = 1; i < rows.length; i++) {
     assert.ok(rows[i - 1]!.createdAt >= rows[i]!.createdAt, `row ${i} is newer than its predecessor`);
   }
@@ -1023,6 +1029,189 @@ test('chat cannot turn a supervisor failure into a mail write', async (t) => {
   assert.equal(reply.ok, false);
   if (!reply.ok) assert.equal(reply.error.code, 'STORE_OFFLINE');
   assert.equal(existsSync(join(s.project.storeDir, 'mail')), false);
+});
+
+test('gui.locks, gui.masterLock and the queue endpoints expose the worktree gate', async (t) => {
+  const s = setup();
+  track(t, s);
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  const supervisor = supervisorCtx(s, {
+    locks: () => [{
+      worktreeId: s.worktreeIds[0]!, holder: s.personaIds[0]!, sessionId: 'session-1',
+      taskId: null, state: 'locked', takenAt: 0, background: [],
+    }],
+    queue: () => [{
+      id: 'queue-1', projectId: s.project.id, worktreeId: s.worktreeIds[0]!,
+      personaId: s.personaIds[1]!, mailId: 'mail-1', createdAt: '2026-12-03T10:00:00Z',
+    }],
+    moveQueue: (...args: unknown[]) => { calls.push({ method: 'move', args }); return true; },
+    cancelQueue: (...args: unknown[]) => { calls.push({ method: 'cancel', args }); return true; },
+    setMasterLocked: (...args: unknown[]) => { calls.push({ method: 'master', args }); },
+  });
+
+  const locks = await handleGuiRequest({
+    id: '1', method: 'gui.locks', params: { projectId: s.project.id },
+  }, supervisor);
+  assert.equal(locks.ok, true);
+  const lockRows = locks.ok ? locks.result as Array<{ state: string; queued: number }> : [];
+  assert.equal(lockRows[0]?.state, 'locked');
+  assert.equal(lockRows[0]?.queued, 1);
+
+  const master = await handleGuiRequest({
+    id: '2', method: 'gui.masterLock',
+    params: { projectId: s.project.id, worktreeId: s.worktreeIds[0]!, enabled: true },
+  }, supervisor);
+  assert.equal(master.ok, true);
+  assert.deepEqual(calls[0], { method: 'master', args: [s.worktreeIds[0], true] });
+
+  const queue = await handleGuiRequest({
+    id: '3', method: 'gui.queue', params: { projectId: s.project.id },
+  }, supervisor);
+  assert.equal(queue.ok, true);
+  const queueRows = queue.ok ? queue.result as Array<{ personaName: string; position: number }> : [];
+  assert.equal(queueRows[0]?.personaName, 'Dev Zero');
+  assert.equal(queueRows[0]?.position, 1);
+
+  const moved = await handleGuiRequest({
+    id: '4', method: 'gui.queueMove',
+    params: { projectId: s.project.id, id: 'queue-1', toIndex: 0 },
+  }, supervisor);
+  assert.equal(moved.ok, true);
+  assert.deepEqual(calls[1], { method: 'move', args: [s.project.id, 'queue-1', 0] });
+
+  const cancelled = await handleGuiRequest({
+    id: '5', method: 'gui.queueCancel',
+    params: { projectId: s.project.id, id: 'queue-1' },
+  }, supervisor);
+  assert.equal(cancelled.ok, true);
+  assert.deepEqual(calls[2], { method: 'cancel', args: [s.project.id, 'queue-1'] });
+});
+
+test('gui.pendingWakes and gui.startPendingWake wait for the user', async (t) => {
+  const s = setup();
+  track(t, s);
+  const started: string[] = [];
+  const supervisor = supervisorCtx(s, {
+    pendingWakes: () => [{
+      personaId: s.personaIds[1]!, name: 'Dev Zero', role: 'dev0',
+      worktreeId: s.worktreeIds[1]!, mailId: 'mail-1', createdAt: '2026-12-03T10:00:00Z',
+    }],
+    startPendingWake: async (_projectId: string, personaId: string) => {
+      started.push(personaId);
+      return {
+        ok: true,
+        session: { id: 'session-9' },
+        vendorSessionId: 'vendor-9',
+        message: 'started',
+      };
+    },
+  });
+
+  const pending = await handleGuiRequest({
+    id: '1', method: 'gui.pendingWakes', params: { projectId: s.project.id },
+  }, supervisor);
+  assert.equal(pending.ok, true);
+  const rows = pending.ok ? pending.result as Array<{ mailId: string }> : [];
+  assert.equal(rows[0]?.mailId, 'mail-1');
+  assert.deepEqual(started, [], 'nothing starts before the user asks');
+
+  const reply = await handleGuiRequest({
+    id: '2', method: 'gui.startPendingWake',
+    params: { projectId: s.project.id, personaId: s.personaIds[1]! },
+  }, supervisor);
+  assert.equal(reply.ok, true);
+  assert.deepEqual(started, [s.personaIds[1]]);
+});
+
+test('gui.agents lists personas with their worktree, lock state and todo', async (t) => {
+  const s = setup();
+  track(t, s);
+  writePersona(s.project.storeDir, s.personaIds[1]!, {
+    role: 'dev0', name: 'Dev Zero', home_worktree_id: s.worktreeIds[1]!, state: 'active',
+    vendor: 'opencode', last_vendor_session_id: null,
+  });
+  writeFileSync(join(s.project.storeDir, 'personas', s.personaIds[1]!, 'todo.md'), 'Doing: the gate.\n');
+  const supervisor = supervisorCtx(s, {
+    locks: () => [{
+      worktreeId: s.worktreeIds[1]!, holder: s.personaIds[1]!, sessionId: 'session-1',
+      taskId: null, state: 'locked', takenAt: 0, background: [],
+    }],
+    queue: () => [{
+      id: 'queue-1', projectId: s.project.id, worktreeId: s.worktreeIds[1]!,
+      personaId: s.personaIds[1]!, mailId: 'mail-1', createdAt: '2026-12-03T10:00:00Z',
+    }],
+  });
+
+  const reply = await handleGuiRequest({
+    id: '1', method: 'gui.agents', params: { projectId: s.project.id },
+  }, supervisor);
+  assert.equal(reply.ok, true);
+  const rows = reply.ok ? reply.result as Array<{
+    id: string; homeWorktreeId: string | null; lockState: string; queuePosition: number | null;
+    todo: string;
+  }> : [];
+  const dev = rows.find((row) => row.id === s.personaIds[1]);
+  assert.equal(dev?.homeWorktreeId, s.worktreeIds[1]);
+  assert.equal(dev?.lockState, 'locked');
+  assert.equal(dev?.queuePosition, 1);
+  assert.match(dev?.todo ?? '', /Doing: the gate/);
+});
+
+test('the user renames a persona, edits its todo and edits, reads and deletes mail', async (t) => {
+  const s = setup();
+  track(t, s);
+  seedMail(s, 1, '2026-11-24T10:00:00Z');
+  buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+
+  const renamed = await handleGuiRequest({
+    id: '1', method: 'gui.renamePersona',
+    params: { projectId: s.project.id, personaId: s.personaIds[1]!, name: 'Dev Zero Prime' },
+  }, ctx(s));
+  assert.equal(renamed.ok, true);
+  assert.equal(readPersona(s.project.storeDir, s.personaIds[1]!).name, 'Dev Zero Prime');
+
+  const todo = await handleGuiRequest({
+    id: '2', method: 'gui.editTodo',
+    params: { projectId: s.project.id, personaId: s.personaIds[1]!, body: 'Doing: the review.' },
+  }, ctx(s));
+  assert.equal(todo.ok, true);
+  assert.equal(readFileSync(join(s.project.storeDir, 'personas', s.personaIds[1]!, 'todo.md'), 'utf8')
+    .trim(), 'Doing: the review.');
+
+  const read = await handleGuiRequest({
+    id: '3', method: 'gui.mailRead',
+    params: { projectId: s.project.id, mailId: 'mail-0001', personaId: 'user', read: true },
+  }, ctx(s));
+  assert.equal(read.ok, true);
+  const list = await handleGuiRequest({
+    id: '4', method: 'gui.mail', params: { projectId: s.project.id, personaId: 'user' },
+  }, ctx(s));
+  assert.equal(list.ok, true);
+  const mails = list.ok ? list.result as GuiMail[] : [];
+  assert.equal(mails[0]?.read, true);
+
+  const edited = await handleGuiRequest({
+    id: '5', method: 'gui.mailEdit',
+    params: { projectId: s.project.id, mailId: 'mail-0001', subject: 'Edited subject' },
+  }, ctx(s));
+  assert.equal(edited.ok, true);
+  const after = await handleGuiRequest({
+    id: '6', method: 'gui.mail', params: { projectId: s.project.id },
+  }, ctx(s));
+  assert.equal(after.ok, true);
+  const editedRows = after.ok ? after.result as GuiMail[] : [];
+  assert.equal(editedRows[0]?.subject, 'Edited subject');
+
+  const deleted = await handleGuiRequest({
+    id: '7', method: 'gui.mailDelete',
+    params: { projectId: s.project.id, mailId: 'mail-0001' },
+  }, ctx(s));
+  assert.equal(deleted.ok, true);
+  const empty = await handleGuiRequest({
+    id: '8', method: 'gui.mail', params: { projectId: s.project.id },
+  }, ctx(s));
+  assert.equal(empty.ok, true);
+  assert.equal((empty.ok ? empty.result as GuiMail[] : []).length, 0);
 });
 
 test('Move preflight is read-only; a crash mid-copy resumes and verifies', async (t) => {

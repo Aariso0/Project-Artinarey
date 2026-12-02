@@ -25,6 +25,7 @@ type FakeAdapter = SessionAdapter & {
   interrupted: string[];
   messages: OpencodeMessage[];
   status: OpencodeSessionStatus;
+  busyChildren: string[];
   failPrompt: boolean;
   failInterrupt: boolean;
 };
@@ -43,6 +44,7 @@ function fakeAdapter(): FakeAdapter {
     interrupted,
     messages,
     status: 'idle' as OpencodeSessionStatus,
+    busyChildren: [] as string[],
     failPrompt: false,
     failInterrupt: false,
     async ensureServe() { return state; },
@@ -57,6 +59,7 @@ function fakeAdapter(): FakeAdapter {
     },
     async readMessages() { return fake.messages; },
     async readSessionStatus() { return fake.status; },
+    async readBusyChildren() { return fake.busyChildren; },
     async interrupt() {},
     async interruptSession(sessionId) {
       if (fake.failInterrupt) throw new Error('interrupt failed');

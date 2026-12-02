@@ -30,7 +30,6 @@ import {
   type ArtinareyErrorCode,
   type TaskStatus,
   type Identity,
-  type IndexedMail,
   type MailContext,
   type MailPersona,
   type PersonaState,
@@ -39,6 +38,9 @@ import {
   type XdgPaths,
 } from '@artinarey/core';
 import type { ModelAdapterClient } from './model-client.ts';
+import {
+  addressedTo, auditEvents, auditFile, countUnread, personaKeys, readIds, sentBy, type PersonaRef,
+} from './mail-state.ts';
 import type { RpcRequest, RpcResponse } from './server.ts';
 import type { SessionSupervisor } from './sessions.ts';
 
@@ -109,10 +111,6 @@ function indexFile(ctx: RpcContext, projectId: string): string {
   return join(ctx.paths.cacheRoot, projectId, 'index.sqlite');
 }
 
-function auditFile(storeDir: string): string {
-  return join(storeDir, 'events', 'audit.jsonl');
-}
-
 function paramsOf(request: RpcRequest): Record<string, unknown> {
   return request.params && typeof request.params === 'object'
     ? request.params as Record<string, unknown>
@@ -157,41 +155,8 @@ function mailContext(ctx: RpcContext, identity: Identity): MailContext {
   return { personas, sender };
 }
 
-function auditEvents(storeDir: string): Array<{ event: Record<string, unknown>; line: number }> {
-  const file = auditFile(storeDir);
-  if (!existsSync(file)) return [];
-  const events: Array<{ event: Record<string, unknown>; line: number }> = [];
-  readFileSync(file, 'utf8').split('\n').forEach((line, index) => {
-    if (!line.trim()) return;
-    try {
-      events.push({ event: JSON.parse(line) as Record<string, unknown>, line: index });
-    } catch {
-      // ignore a torn line; the writer recovers it at startup
-    }
-  });
-  return events;
-}
-
-function personaKeys(persona: { id?: string; role?: string; name?: string }): string[] {
-  return [persona.id, persona.role, persona.name]
-    .filter((value): value is string => typeof value === 'string' && value.length > 0);
-}
-
-function readIds(storeDir: string, persona: { id?: string; role?: string; name?: string }): Set<string> {
-  const keys = new Set(personaKeys(persona));
-  const ids = new Set<string>();
-  for (const { event } of auditEvents(storeDir)) {
-    if (event.type === 'mail_read' && typeof event.persona === 'string'
-        && keys.has(event.persona) && typeof event.id === 'string') {
-      ids.add(event.id);
-    }
-  }
-  return ids;
-}
-
 type ClaimMarker = { line?: number; id?: string };
 
-/** Capture both the line and the stable id; older journals may lack the id. */
 function claimMarker(storeDir: string, personaId: string): ClaimMarker | undefined {
   let marker: ClaimMarker | undefined;
   for (const entry of auditEvents(storeDir)) {
@@ -206,33 +171,11 @@ function claimMarker(storeDir: string, personaId: string): ClaimMarker | undefin
 }
 
 function hasTaskDone(
-  storeDir: string, persona: { id?: string; role?: string; name?: string }, mailId: string,
+  storeDir: string, persona: PersonaRef, mailId: string,
 ): boolean {
   const keys = new Set(personaKeys(persona));
   return auditEvents(storeDir).some(({ event }) => event.type === 'task_done'
     && typeof event.persona === 'string' && keys.has(event.persona) && event.id === mailId);
-}
-
-function addressedTo(
-  mail: IndexedMail, persona: { id?: string; role?: string; name?: string },
-): boolean {
-  const keys = new Set(personaKeys(persona));
-  return [...mail.to, ...mail.cc, ...mail.toIds, ...mail.ccIds]
-    .some((value) => keys.has(value));
-}
-
-function sentBy(
-  mail: IndexedMail, persona: { id?: string; role?: string; name?: string },
-): boolean {
-  const keys = new Set(personaKeys(persona));
-  return keys.has(mail.fromId) || keys.has(mail.from);
-}
-
-function countUnread(
-  mails: IndexedMail[], seen: Set<string>, persona: { id?: string; role?: string; name?: string },
-): number {
-  return mails.filter((mail) => addressedTo(mail, persona)
-    && !sentBy(mail, persona) && !seen.has(mail.id)).length;
 }
 
 function unread(ctx: RpcContext, identity: Identity): number {
@@ -619,6 +562,12 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       try { count = unread(ctx, identity); } catch { /* the index is unavailable */ }
       return toolOk(id, ok(`Sent ${record.id} to ${to.join(', ')}.\nIndex update failed: ${(err as Error).message}`,
         count, 'run artinarey reindex'));
+    }
+    try {
+      await ctx.supervisor?.notifyMail(identity.projectId, record.id);
+    } catch (err) {
+      // The mail is committed; a failed wake leaves it unread for the next start.
+      console.error(`wake for ${record.id} failed: ${(err as Error).message ?? String(err)}`);
     }
     return toolOk(
       id,

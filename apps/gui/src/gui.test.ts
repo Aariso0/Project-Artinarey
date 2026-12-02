@@ -39,9 +39,10 @@ const snapshots: Snapshots = {
     { id: 'worktree-2', path: '/tmp/artinarey/wt2', branch: 'dev1', locked: true, prunable: false, personaId: 'agent-2', autoApprove: false },
   ],
   mail: [{
-    id: 'mail-1', thread: 'thread-1', from: 'senior-dev', to: ['dev0', 'dev1'],
-    cc: ['senior-dev'], subject: 'Subject: seeded route', kind: 'note',
-    createdAt: '2026-11-24T10:00:00.000Z',
+    id: 'mail-1', thread: 'thread-1', from: 'senior-dev', fromId: 'agent-0',
+    to: ['dev0', 'dev1'], toIds: ['agent-1', 'agent-2'],
+    cc: ['senior-dev'], ccIds: ['agent-0'], subject: 'Subject: seeded route', kind: 'note',
+    createdAt: '2026-11-24T10:00:00.000Z', read: false,
   }],
   tasks: [{
     id: 'task-1', title: 'Ship the gate', status: 'active', assignee: 'dev0',

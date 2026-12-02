@@ -166,6 +166,17 @@ export function setAutoApprove(registry: Registry, worktreeId: string, enabled: 
   registry.settings.set(autoApproveKey(worktreeId), enabled ? 'on' : 'off');
 }
 
+const MASTER_LOCK_PREFIX = 'master_lock:';
+
+/** The master lock gates newcomers; it never interrupts the current holder. */
+export function getMasterLock(registry: Registry, worktreeId: string): boolean {
+  return registry.settings.get(`${MASTER_LOCK_PREFIX}${worktreeId}`) === 'on';
+}
+
+export function setMasterLock(registry: Registry, worktreeId: string, enabled: boolean): void {
+  registry.settings.set(`${MASTER_LOCK_PREFIX}${worktreeId}`, enabled ? 'on' : 'off');
+}
+
 export type ServeState = {
   pid: number;
   port: number;
@@ -232,6 +243,15 @@ export function endSession(
   const index = sessions.findIndex((s) => s.id === id);
   if (index < 0) return;
   sessions[index] = { ...sessions[index]!, status, endedAt };
+  atomicWrite(file, `${sessions.map((s) => JSON.stringify(s)).join('\n')}\n`);
+}
+
+/** Give a running session the lease task that belongs to its current work. */
+export function attachSessionTask(file: string, sessionId: string, taskId: string): void {
+  const sessions = readSessions(file);
+  const index = sessions.findIndex((s) => s.id === sessionId);
+  if (index < 0) return;
+  sessions[index] = { ...sessions[index]!, chatTaskId: taskId };
   atomicWrite(file, `${sessions.map((s) => JSON.stringify(s)).join('\n')}\n`);
 }
 

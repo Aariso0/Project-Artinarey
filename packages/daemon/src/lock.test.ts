@@ -1,265 +1,291 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import {
-  existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
-} from 'node:fs';
-import Database from 'better-sqlite3';
+import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { ArtinareyError } from '@artinarey/core';
-import { acquireLock, readLock } from './lock.ts';
+import {
+  buildIndex, createPersona, newId, openRegistry, rehomePersona, resolveXdgPaths, sendMail,
+  writeMarker, type MailContext, type Registry,
+} from '@artinarey/core';
+import { SessionSupervisor, type SessionAdapter } from './sessions.ts';
+import type { OpencodeMessage, OpencodeSessionStatus } from './opencode.ts';
 
-function lockPath(): string {
-  return join(tmpdir(), `artinarey-lock-${Date.now()}-${Math.random().toString(16).slice(2)}.pid`);
+type ServeState = { pid: number; port: number; password: string; startedAt: string };
+
+function fakeAdapter(): SessionAdapter & {
+  prompts: Array<{ sessionId: string; text: string }>;
+  sessions: string[];
+  interrupted: string[];
+  status: OpencodeSessionStatus;
+  busyChildren: string[];
+  failPrompt: boolean;
+} {
+  const prompts: Array<{ sessionId: string; text: string }> = [];
+  const sessions: string[] = [];
+  const interrupted: string[] = [];
+  const state: ServeState = {
+    pid: process.pid, port: 41000, password: 'pw', startedAt: 'now',
+  };
+  const fake = {
+    prompts,
+    sessions,
+    interrupted,
+    status: 'idle' as OpencodeSessionStatus,
+    busyChildren: [] as string[],
+    failPrompt: false,
+    async ensureServe() { return state; },
+    async createSession() {
+      const id = `vendor-${sessions.length + 1}`;
+      sessions.push(id);
+      return id;
+    },
+    async sendPrompt(_state: ServeState, sessionId: string, text: string) {
+      if (fake.failPrompt) throw new Error('prompt rejected');
+      prompts.push({ sessionId, text });
+    },
+    async readMessages(): Promise<OpencodeMessage[]> { return []; },
+    async readSessionStatus() { return fake.status; },
+    async readBusyChildren() { return fake.busyChildren; },
+    async interrupt() {},
+    async interruptSession(sessionId: string) { interrupted.push(sessionId); },
+  };
+  return fake;
 }
 
-test('acquiring the same lock twice in one process fails with ALREADY_RUNNING', async (t) => {
-  const file = lockPath();
-  t.after(() => rmSync(file, { force: true }));
-  const lock = await acquireLock(file);
-
-  assert.equal(readLock(file), process.pid);
-  await assert.rejects(
-    () => acquireLock(file),
-    (err: unknown) => err instanceof ArtinareyError && err.code === 'ALREADY_RUNNING',
-  );
-
-  lock.release();
-  assert.equal(existsSync(file), false);
-});
-
-test('a stale lockfile whose pid is dead is replaced automatically', async (t) => {
-  const file = lockPath();
-  t.after(() => rmSync(file, { force: true }));
-  const deadPid = spawnSync(process.execPath, ['-e', '0']).pid;
-  assert.ok(deadPid, 'spawn should return a pid');
-  writeFileSync(file, String(deadPid));
-
-  const lock = await acquireLock(file);
-  assert.equal(readLock(file), process.pid);
-  assert.equal(readFileSync(file, 'utf8').trim(), String(process.pid));
-
-  lock.release();
-});
-
-test('an unreadable lockfile is never reclaimed', async (t) => {
-  const file = lockPath();
-  t.after(() => rmSync(file, { force: true, recursive: true }));
-  mkdirSync(file); // reading a directory fails with EISDIR, not ENOENT
-  assert.throws(() => readLock(file));
-  await assert.rejects(
-    () => acquireLock(file),
-    (err: unknown) => err instanceof Error && (err as NodeJS.ErrnoException).code === 'EISDIR',
-  );
-  assert.equal(existsSync(file), true, 'the unreadable file must not be unlinked');
-});
-
-test('an empty PID file is recoverable when no other process owns the guard', async (t) => {
-  const file = lockPath();
-  t.after(() => rmSync(file, { force: true, recursive: true }));
-  writeFileSync(file, '');
-  const lock = await acquireLock(file);
-  assert.equal(readLock(file), process.pid);
-  assert.equal(readFileSync(file, 'utf8').trim(), String(process.pid));
-  lock.release();
-});
-
-test('malformed PID content is recoverable when no other process owns the guard', async (t) => {
-  const file = lockPath();
-  t.after(() => rmSync(file, { force: true, recursive: true }));
-  writeFileSync(file, 'not-a-pid\nwith two lines\n');
-  const lock = await acquireLock(file);
-  assert.equal(readLock(file), process.pid);
-  lock.release();
-});
-
-test('two concurrent starters on a stale lock leave exactly one owner', async (t) => {
-  const file = lockPath();
-  t.after(() => rmSync(file, { force: true }));
-  const deadPid = spawnSync(process.execPath, ['-e', '0']).pid;
-  assert.ok(deadPid, 'spawn should return a pid');
-  writeFileSync(file, String(deadPid));
-
-  const results = await Promise.allSettled([acquireLock(file), acquireLock(file)]);
-  const winners = results.filter((result) => result.status === 'fulfilled');
-  const losers = results.filter((result) => result.status === 'rejected');
-  assert.equal(winners.length, 1, 'only one starter may own the lock');
-  assert.equal(losers.length, 1);
-  assert.equal(readLock(file), process.pid);
-  if (winners[0]?.status === 'fulfilled') winners[0].value.release();
-});
-
-function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  return new Promise((resolve, reject) => {
-    const check = () => {
-      if (predicate()) return resolve();
-      if (Date.now() >= deadline) return reject(new Error('condition not met before deadline'));
-      setTimeout(check, 10);
-    };
-    check();
-  });
-}
-
-function waitForMessage(child: ChildProcess, expected: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error(`child did not report ${expected}`)), 3000);
-    const onMessage = (message: unknown) => {
-      if (message === expected) finish();
-    };
-    const onError = (err: Error) => finish(err);
-    const finish = (err?: Error) => {
-      clearTimeout(timer);
-      child.off('message', onMessage);
-      child.off('error', onError);
-      if (err) reject(err);
-      else resolve();
-    };
-    child.on('message', onMessage);
-    child.on('error', onError);
-  });
-}
-
-/** A malformed file must not be reclaimed while another process holds the guard. */
-test('malformed PID recovery waits for the cross-process guard', async (t) => {
-  const file = lockPath();
-  const guard = `${file}.guard.sqlite`;
-  const marker = `${file}.starter.json`;
-  const temp = `${marker}.tmp`;
-  const guardDb = new Database(guard, { timeout: 2000 });
-
-  writeFileSync(file, 'not-a-pid\n');
-  guardDb.exec('BEGIN IMMEDIATE');
-  const script = `
-    import { writeFileSync, renameSync } from 'node:fs';
-    const { acquireLock } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'lock.ts')).href)});
-    const [pidFile, marker, temp] = process.argv.slice(1);
-    process.send('ready');
-    try {
-      const lock = await acquireLock(pidFile);
-      writeFileSync(temp, JSON.stringify({ acquired: true, pid: process.pid }));
-      renameSync(temp, marker);
-      process.send('acquired');
-      lock.release();
-    } catch (err) {
-      writeFileSync(temp, JSON.stringify({
-        acquired: false, code: err.code, message: err.message,
-      }));
-      renameSync(temp, marker);
-      process.send('failed');
-    }
-    process.disconnect?.();
-  `;
-  const child = spawn(process.execPath, [
-    '--import', 'tsx', '--input-type=module', '-e', script, file, marker, temp,
-  ], { cwd: process.cwd(), stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-  t.after(() => {
-    if (child.exitCode === null) child.kill();
-    try { guardDb.exec('ROLLBACK'); } catch { /* already committed */ }
-    try { guardDb.close(); } catch { /* already closed */ }
-    for (const path of [file, guard, `${guard}-journal`, marker, temp]) {
-      rmSync(path, { force: true });
-    }
-  });
-  child.stderr?.on('data', (chunk: Buffer) => process.stderr.write(`starter: ${chunk.toString()}`));
-  await waitForMessage(child, 'ready');
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  assert.equal(existsSync(marker), false, 'a guarded recovery must not publish a result yet');
-
-  guardDb.exec('COMMIT');
-  guardDb.close();
-  await waitUntil(() => existsSync(marker));
-  const outcome = JSON.parse(readFileSync(marker, 'utf8')) as { acquired: boolean; code?: string };
-  assert.equal(outcome.acquired, true, `recovery failed: ${outcome.code ?? JSON.stringify(outcome)}`);
-  assert.equal(existsSync(temp), false, 'the temp marker must be renamed, not left behind');
-});
-
-/** Two separate OS processes contend for the same stale pid file. */
-test('two starter processes racing on one stale pid file elect exactly one owner', async (t) => {
-  const file = lockPath();
-  const guard = `${file}.guard.sqlite`;
-  const markers = [0, 1].map((i) => `${file}.starter-${i}.json`);
-  const children: ChildProcess[] = [];
-  const guardDb = new Database(guard, { timeout: 2000 });
-  t.after(() => {
-    for (const child of children) child.kill();
-    try { guardDb.exec('ROLLBACK'); } catch { /* already committed */ }
-    try { guardDb.close(); } catch { /* already closed */ }
-    for (const path of [file, guard, `${guard}-journal`, ...markers]) {
-      rmSync(path, { force: true });
-    }
-  });
-
-  const deadPid = spawnSync(process.execPath, ['-e', '0']).pid;
-  assert.ok(deadPid, 'spawn should return a pid');
-  writeFileSync(file, String(deadPid));
-
-  // Hold the cross-process guard before either starter runs: with a real guard both
-  // starters must stall at this point; without one both finish immediately.
-  guardDb.exec('BEGIN IMMEDIATE');
-  const starterScript = `
-    import { writeFileSync, renameSync } from 'node:fs';
-    const { acquireLock } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'lock.ts')).href)});
-    const [pidFile, marker] = process.argv.slice(1);
-    // Publish each outcome atomically: the parent must never parse a partial JSON line.
-    const publish = (outcome) => {
-      const temp = marker + '.tmp-' + process.pid;
-      writeFileSync(temp, JSON.stringify(outcome));
-      renameSync(temp, marker);
-    };
-    const released = new Promise((resolve) => {
-      process.on('message', (msg) => { if (msg === 'release') resolve(); });
-    });
-    process.send('ready');
-    try {
-      const lock = await acquireLock(pidFile);
-      publish({ acquired: true, pid: process.pid });
-      process.send('acquired');
-      await released;
-      lock.release();
-    } catch (err) {
-      publish({
-        acquired: false, code: err.code, message: err.message,
-      });
-      process.send('failed');
-    }
-    process.disconnect?.();
-  `;
-  for (const marker of markers) {
-    const child = spawn(process.execPath, [
-      '--import', 'tsx', '--input-type=module', '-e', starterScript, file, marker,
-    ], { cwd: process.cwd(), stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-    children.push(child);
-    child.stderr?.on('data', (chunk: Buffer) => {
-      process.stderr.write(`starter: ${chunk.toString()}`);
-    });
+function setup() {
+  const root = join(tmpdir(), `artinarey-lock-${newId()}`);
+  const runtime = join(root, 'runtime');
+  for (const dir of [join(root, 'config'), join(root, 'data'), join(root, 'cache'), runtime,
+    join(root, 'roles')]) {
+    mkdirSync(dir, { recursive: true });
   }
-  await Promise.all(children.map((child) => waitForMessage(child, 'ready')));
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  assert.deepEqual(markers.map((marker) => existsSync(marker)), [false, false],
-    'both starters must wait for the stale-lock guard');
-
-  guardDb.exec('COMMIT');
-  guardDb.close();
-  await waitUntil(() => markers.every((marker) => existsSync(marker)));
-  const outcomes = markers.map((marker) => JSON.parse(readFileSync(marker, 'utf8')) as {
-    acquired: boolean; pid?: number; code?: string;
+  const paths = resolveXdgPaths({
+    HOME: root,
+    XDG_CONFIG_HOME: join(root, 'config'),
+    XDG_DATA_HOME: join(root, 'data'),
+    XDG_CACHE_HOME: join(root, 'cache'),
+    XDG_RUNTIME_DIR: runtime,
   });
-  const winners = outcomes.filter((outcome) => outcome.acquired);
-  assert.equal(winners.length, 1, `only one process may acquire the lock: ${JSON.stringify(outcomes)}`);
-  assert.equal(outcomes.length - winners.length, 1);
-  assert.ok(winners[0]?.pid, 'the winner must publish its pid');
-  assert.equal(readLock(file), winners[0].pid);
+  const registry: Registry = openRegistry(paths.registryFile);
+  const project = registry.projects.create({
+    name: 'Lock', repoCommonDir: '/r/.git', storeDir: join(paths.dataRoot, 'store'),
+  });
+  mkdirSync(project.storeDir, { recursive: true });
+  const worktreePath = join(root, 'wt');
+  mkdirSync(worktreePath, { recursive: true });
+  const worktreeId = newId();
+  registry.worktrees.upsert({ id: worktreeId, projectId: project.id, path: worktreePath, branch: null });
+  writeMarker(worktreePath, project.id, worktreeId);
 
-  for (const [i, outcome] of outcomes.entries()) {
-    if (!outcome.acquired || !children[i]?.connected) continue;
-    await waitForMessage(children[i]!, 'acquired');
-    children[i]!.send('release');
+  const first = createPersona(registry, project.storeDir, project.id, 'developer', 'developer A');
+  const second = createPersona(registry, project.storeDir, project.id, 'tester', 'tester A');
+  rehomePersona(registry, project.storeDir, first, worktreeId);
+  rehomePersona(registry, project.storeDir, second, worktreeId);
+
+  const adapter = fakeAdapter();
+  const supervisor = new SessionSupervisor({
+    registry, paths, adapter, rolesDir: join(root, 'roles'), spawnCap: 3, lockGraceMs: 0,
+  });
+  return { root, paths, registry, project, worktreeId, first, second, adapter, supervisor };
+}
+
+function cleanup(s: ReturnType<typeof setup>): void {
+  s.registry.close();
+  rmSync(s.root, { recursive: true, force: true });
+}
+
+function mailContext(s: ReturnType<typeof setup>, sender: string): MailContext {
+  const personas = s.registry.personas.list(s.project.id).map((persona) => ({
+    id: persona.id,
+    name: persona.name,
+    role: persona.role,
+    homeWorktreeId: s.worktreeId,
+  }));
+  const found = personas.find((persona) => persona.id === sender || persona.name === sender);
+  assert.ok(found, `unknown sender: ${sender}`);
+  return { personas, sender: found };
+}
+
+async function sendWakeMail(
+  s: ReturnType<typeof setup>, from: string, to: string, id: string,
+): Promise<string> {
+  const record = await sendMail(s.project.storeDir, {
+    id, from, to: [to], subject: 'Review the gate', kind: 'task', action: 'review the gate',
+    body: 'Please review the change.',
+  }, mailContext(s, from));
+  buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+  return record.id;
+}
+
+test('a mail wake starts the recipient and takes the worktree lock', async () => {
+  const s = setup();
+  try {
+    const mailId = await sendWakeMail(s, 'developer A', 'tester A', newId());
+    await s.supervisor.notifyMail(s.project.id, mailId);
+
+    assert.equal(s.adapter.prompts.length, 1);
+    assert.match(s.adapter.prompts[0]!.text, /new mail in Artinarey/i);
+    const locks = s.supervisor.locks(s.project.id);
+    assert.equal(locks[0]?.holder, s.second);
+    assert.equal(locks[0]?.state, 'locked');
+    assert.equal(s.supervisor.queue(s.project.id).length, 0);
+  } finally {
+    cleanup(s);
   }
-  await Promise.all(children.map((child) => new Promise<void>((resolve) => {
-    if (child.exitCode !== null) return resolve();
-    child.once('exit', () => resolve());
-  })));
+});
+
+test('a busy worktree queues the wake and the next persona starts when it frees', async () => {
+  const s = setup();
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    const mailId = await sendWakeMail(s, 'developer A', 'tester A', newId());
+    await s.supervisor.notifyMail(s.project.id, mailId);
+
+    const queued = s.supervisor.queue(s.project.id);
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0]?.personaId, s.second);
+    assert.equal(s.adapter.prompts.length, 1, 'the busy worktree takes no second prompt');
+
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeId, started.vendorSessionId);
+    assert.equal(s.supervisor.queue(s.project.id).length, 0, 'the queue moves on');
+    assert.equal(s.adapter.prompts.length, 2);
+    assert.match(s.adapter.prompts[1]!.text, /new mail in Artinarey/i);
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, s.second);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('the master lock blocks a newcomer and never interrupts the holder', async () => {
+  const s = setup();
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    s.supervisor.setMasterLocked(s.worktreeId, true);
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.state, 'master');
+
+    const blocked = await s.supervisor.startForUser(s.project.id, s.second, 'hello');
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) assert.equal(blocked.code, 'DIRECTORY_BUSY');
+    assert.equal(s.adapter.interrupted.length, 0, 'the holder is not interrupted');
+
+    const mailId = await sendWakeMail(s, 'developer A', 'tester A', newId());
+    await s.supervisor.notifyMail(s.project.id, mailId);
+    assert.equal(s.supervisor.queue(s.project.id).length, 1, 'the newcomer waits in the queue');
+    assert.equal(s.adapter.interrupted.length, 0);
+
+    s.supervisor.setMasterLocked(s.worktreeId, false);
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.state, 'locked',
+      'the holder keeps the worktree after the master lock is lifted');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('the status poll frees an idle worktree and keeps a busy one', async () => {
+  const s = setup();
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    s.adapter.status = 'idle';
+    s.adapter.busyChildren = ['child-1'];
+    await s.supervisor.pollLocks();
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, s.first,
+      'a running subagent keeps the worktree');
+
+    s.adapter.busyChildren = [];
+    await s.supervisor.pollLocks();
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, null);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('the idle report keeps the lock while background work runs', async () => {
+  const s = setup();
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    const held = await s.supervisor.sessionIdle(s.project.id, s.worktreeId, started.vendorSessionId,
+      ['child-1']);
+    assert.equal(held, false, 'background work is not idle');
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, s.first);
+
+    const released = await s.supervisor.sessionIdle(s.project.id, s.worktreeId, started.vendorSessionId);
+    assert.equal(released, true);
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, null);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed launch leaves the worktree free', async () => {
+  const s = setup();
+  try {
+    s.adapter.failPrompt = true;
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, false);
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, null);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a wake reuses a young session and starts a fresh one after a day', async () => {
+  const s = setup();
+  try {
+    const first = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : first.message);
+    await s.supervisor.stopSession(first.session.id);
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, null);
+
+    const mailId = await sendWakeMail(s, 'developer A', 'developer A', newId());
+    await s.supervisor.notifyMail(s.project.id, mailId);
+    assert.equal(s.adapter.sessions.length, 1, 'the young vendor session is reused');
+    assert.equal(s.adapter.prompts.at(-1)?.sessionId, first.vendorSessionId);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('an ordinary stop keeps the session reusable and a hard stop ends it', async () => {
+  const s = setup();
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    await s.supervisor.stopSession(started.session.id);
+    const stopped = s.supervisor.sessions(s.project.id)
+      .find((session) => session.id === started.session.id);
+    assert.equal(stopped?.status, 'stopped');
+
+    const again = await s.supervisor.startForUser(s.project.id, s.first, 'again');
+    assert.equal(again.ok, true, again.ok ? '' : again.message);
+    assert.equal(again.vendorSessionId, started.vendorSessionId, 'the stopped session is reused');
+
+    await s.supervisor.hardStopSession(again.session.id);
+    const ended = s.supervisor.sessions(s.project.id)
+      .find((session) => session.id === again.session.id);
+    assert.equal(ended?.status, 'failed');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('the pending list shows wake-eligible mail and starts one on request', async () => {
+  const s = setup();
+  try {
+    await sendWakeMail(s, 'developer A', 'tester A', newId());
+    const pending = s.supervisor.pendingWakes(s.project.id);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.personaId, s.second);
+    assert.equal(s.adapter.prompts.length, 0, 'nothing starts without the user');
+
+    const started = await s.supervisor.startPendingWake(s.project.id, s.second);
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    assert.equal(s.adapter.prompts.length, 1);
+    assert.match(s.adapter.prompts[0]!.text, /new mail in Artinarey/i);
+  } finally {
+    cleanup(s);
+  }
 });

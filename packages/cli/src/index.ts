@@ -463,7 +463,7 @@ export async function main(
 
         if (subcommand === 'new') {
           const role = args[1]!.trim();
-          const name = args[2] ?? role;
+          const name = args[2]?.trim();
           validateNewPersonaRole(registry, project.id, role);
           const id = createPersona(registry, project.storeDir, project.id, role, name);
           console.log(`created ${id} (${role})`);

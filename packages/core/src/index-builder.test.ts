@@ -139,7 +139,7 @@ test('queryMail reads a populated legacy mail table without cc_json', () => {
   assert.deepEqual(queryMail(indexFile), [{
     id: 'legacy-id', thread: 'legacy-thread', from: 'dev-a', fromId: 'dev-a',
     to: ['senior-dev'], toIds: [], toRoles: [], cc: [], ccIds: [], ccRoles: [],
-    subject: 'legacy subject', kind: 'status',
+    subject: 'legacy subject', kind: 'status', worktree: '',
     createdAt: '2026-11-23T10:15:00Z', file: '/store/mail/2026/11/legacy-id.md',
   }]);
   assert.deepEqual(queryMail(indexFile, { recipient: 'senior-dev' }).map((m) => m.id),

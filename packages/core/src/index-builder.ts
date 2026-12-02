@@ -15,6 +15,7 @@ export type IndexedMail = {
   ccRoles: string[];
   subject: string;
   kind: string;
+  worktree: string;
   createdAt: string;
   file: string;
 };
@@ -66,7 +67,8 @@ function splitList(raw: string): string[] {
   return items.map(unquote).filter(Boolean);
 }
 
-function parseFrontmatter(text: string): Frontmatter | undefined {
+/** The mail frontmatter shape; the user-edit path reads the same fields. */
+export function parseMailFrontmatter(text: string): Frontmatter | undefined {
   const lines = text.split(/\r?\n/);
   if (lines[0] !== '---') return undefined;
   const end = lines.indexOf('---', 1);
@@ -114,6 +116,7 @@ export function buildIndex(indexFile: string, storeDir: string): IndexReport {
       cc_roles_json TEXT NOT NULL DEFAULT '[]',
       subject TEXT NOT NULL,
       kind TEXT NOT NULL,
+      worktree TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       file TEXT NOT NULL
     )`);
@@ -125,6 +128,7 @@ export function buildIndex(indexFile: string, storeDir: string): IndexReport {
       ['cc_json', "ALTER TABLE mail ADD COLUMN cc_json TEXT NOT NULL DEFAULT '[]'"],
       ['cc_ids_json', "ALTER TABLE mail ADD COLUMN cc_ids_json TEXT NOT NULL DEFAULT '[]'"],
       ['cc_roles_json', "ALTER TABLE mail ADD COLUMN cc_roles_json TEXT NOT NULL DEFAULT '[]'"],
+      ['worktree', "ALTER TABLE mail ADD COLUMN worktree TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [name, statement] of added) {
       if (!columns.some((column) => column.name === name)) db.exec(statement);
@@ -136,18 +140,19 @@ export function buildIndex(indexFile: string, storeDir: string): IndexReport {
       db.prepare('DELETE FROM mail').run();
       const insert = db.prepare(`INSERT INTO mail
         (id, thread, from_id, from_name, to_json, to_ids_json, to_roles_json,
-         cc_json, cc_ids_json, cc_roles_json, subject, kind, created_at, file)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         cc_json, cc_ids_json, cc_roles_json, subject, kind, worktree, created_at, file)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET subject = excluded.subject, file = excluded.file,
           from_id = excluded.from_id, from_name = excluded.from_name,
           to_json = excluded.to_json, to_ids_json = excluded.to_ids_json,
           to_roles_json = excluded.to_roles_json, cc_json = excluded.cc_json,
-          cc_ids_json = excluded.cc_ids_json, cc_roles_json = excluded.cc_roles_json`);
+          cc_ids_json = excluded.cc_ids_json, cc_roles_json = excluded.cc_roles_json,
+          worktree = excluded.worktree`);
 
       let indexed = 0;
       let skipped = 0;
       for (const file of mailFiles(storeDir)) {
-        const frontmatter = parseFrontmatter(readFileSync(file, 'utf8'));
+        const frontmatter = parseMailFrontmatter(readFileSync(file, 'utf8'));
         const to = frontmatter?.to;
         if (!frontmatter || !isScalar(frontmatter.id) || !isScalar(frontmatter.thread) ||
             !isScalar(frontmatter.from) || !isScalar(frontmatter.subject) ||
@@ -165,7 +170,9 @@ export function buildIndex(indexFile: string, storeDir: string): IndexReport {
         insert.run(frontmatter.id, frontmatter.thread, fromId, frontmatter.from,
           JSON.stringify(to), JSON.stringify(toIds), JSON.stringify(toRoles),
           JSON.stringify(cc), JSON.stringify(ccIds), JSON.stringify(ccRoles),
-          frontmatter.subject, frontmatter.kind, frontmatter.created_at, file);
+          frontmatter.subject, frontmatter.kind,
+          isScalar(frontmatter.worktree) ? frontmatter.worktree : '',
+          frontmatter.created_at, file);
         indexed++;
       }
       return { indexed, skipped };
@@ -180,7 +187,8 @@ type MailRow = {
   id: string; thread: string; from_id: string; from_name?: string | null;
   to_json: string; to_ids_json?: string | null; to_roles_json?: string | null;
   cc_json?: string | null; cc_ids_json?: string | null; cc_roles_json?: string | null;
-  subject: string; kind: string; created_at: string; file: string;
+  subject: string; kind: string; worktree?: string | null;
+  created_at: string; file: string;
 };
 
 function listColumn(raw: string | null | undefined): string[] {
@@ -202,7 +210,8 @@ export function queryMail(indexFile: string, opts: QueryOptions = {}): IndexedMa
       toRoles: listColumn(r.to_roles_json),
       cc: listColumn(r.cc_json), ccIds: listColumn(r.cc_ids_json),
       ccRoles: listColumn(r.cc_roles_json),
-      subject: r.subject, kind: r.kind, createdAt: r.created_at, file: r.file,
+      subject: r.subject, kind: r.kind, worktree: r.worktree ?? '',
+      createdAt: r.created_at, file: r.file,
     }));
     if (opts.recipient) {
       result = result.filter((m) => m.to.includes(opts.recipient!) || m.cc.includes(opts.recipient!)
