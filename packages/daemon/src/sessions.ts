@@ -1380,8 +1380,8 @@ export class SessionSupervisor {
     try {
       const entry = this.wakeQueue.forWorktree(worktreeId)[0];
       if (!entry) return;
-      const started = await this.startWake(entry);
-      if (started) this.wakeQueue.remove(entry.id);
+      const outcome = await this.startWake(entry);
+      if (outcome === 'started' || outcome === 'dropped') this.wakeQueue.remove(entry.id);
     } catch (err) {
       console.error(`wake queue for ${worktreeId} failed: ${(err as Error).message ?? String(err)}`);
     } finally {
@@ -1389,22 +1389,23 @@ export class SessionSupervisor {
     }
   }
 
-  private async startWake(entry: QueueEntry): Promise<boolean> {
+  private async startWake(entry: QueueEntry): Promise<'started' | 'retry' | 'dropped'> {
     const projectId = entry.projectId;
     const storeDir = this.storeOf(projectId);
     const persona = this.registry.personas.get(entry.personaId);
-    if (!persona) return false;
+    if (!persona) return 'dropped';
     const worktree = this.registry.worktrees.list(projectId)
       .find((candidate) => candidate.id === entry.worktreeId);
-    if (!worktree) return false;
-    if (this.masterBlocks(projectId, worktree.id, persona.id)) return false;
+    if (!worktree) return 'dropped';
+    if (this.masterBlocks(projectId, worktree.id, persona.id)) return 'retry';
     const lock = this.lockOf(worktree.id);
-    if (lock.holder && lock.holder !== persona.id) return false;
+    if (lock.holder && lock.holder !== persona.id) return 'retry';
     // The worktree is free: park whoever still holds its session or its binding.
     const running = this.sessions(projectId)
       .find((session) => session.status === 'running' && session.worktreeId === worktree.id);
     if (running && running.personaId === persona.id) {
-      return this.promptRunningSession(projectId, running, worktree);
+      const prompted = await this.promptRunningSession(projectId, running, worktree);
+      return prompted ? 'started' : 'retry';
     }
     if (running) {
       await this.parkSession(projectId, running);
@@ -1414,7 +1415,7 @@ export class SessionSupervisor {
       try {
         releasePersona(this.registry, storeDir, bound.id);
       } catch {
-        return false;
+        return 'retry';
       }
     }
     // The lock outlived its session; the worktree is free again.
@@ -1431,7 +1432,7 @@ export class SessionSupervisor {
       this.claimShared(storeDir, taskId, DEFAULT_SHARED_FILES);
     } catch {
       try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* keep wake queued */ }
-      return false;
+      return 'retry';
     }
     const caller: Identity = {
       projectId, worktreeId: worktree.id, markerDir: worktree.path,
@@ -1446,12 +1447,12 @@ export class SessionSupervisor {
     }, { userAuthorized: true });
     if (!result.ok) {
       this.settleChatTask(storeDir, projectId, taskId);
-      return false;
+      return 'retry';
     }
     lock.holder = persona.id;
     lock.sessionId = result.session.id;
     lock.taskId = taskId;
-    return true;
+    return 'started';
   }
 
   /** A busy agent reads the mail itself; an idle one gets the short prompt. */
