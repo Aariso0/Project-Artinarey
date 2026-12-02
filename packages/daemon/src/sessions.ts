@@ -1422,6 +1422,7 @@ export class SessionSupervisor {
       });
       this.claimShared(storeDir, taskId, DEFAULT_SHARED_FILES);
     } catch {
+      try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* keep wake queued */ }
       return false;
     }
     const caller: Identity = {
