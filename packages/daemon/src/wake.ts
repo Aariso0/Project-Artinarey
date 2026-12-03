@@ -35,6 +35,8 @@ export type WorktreeLock = {
   takenAt: number;
   /** Background shells and subagents the plugin reported as still running. */
   background: string[];
+  /** Task settlement that failed and must be retried before the queue moves. */
+  pendingSettlement?: { projectId: string; taskId: string; personaId: string | null; sessionId: string | null };
 };
 
 export type PendingWake = {

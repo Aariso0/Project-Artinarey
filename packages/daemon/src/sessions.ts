@@ -1335,7 +1335,7 @@ export class SessionSupervisor {
   private lockState(projectId: string, worktreeId: string): WorktreeLock['state'] {
     if (getMasterLock(this.registry, worktreeId)) return 'master';
     const lock = this.worktreeLocks.get(worktreeId);
-    if (lock?.holder) return 'locked';
+    if (lock?.pendingSettlement || lock?.holder) return 'locked';
     if (this.wakeQueue.forWorktree(worktreeId).length > 0) return 'queued';
     return 'free';
   }
@@ -1355,12 +1355,38 @@ export class SessionSupervisor {
         updateTask(storeDir, taskId, { status: 'done' });
         releaseShared(storeDir, taskId);
       } catch {
-        // The lease stays until the next poll; the queue waits rather than racing.
+        this.worktreeLocks.set(worktreeId, {
+          worktreeId, holder: null, sessionId: null, taskId: null,
+          state: 'locked', takenAt: Date.now(), background: [],
+          pendingSettlement: { projectId, taskId, personaId: holder, sessionId },
+        });
+        setTimeout(() => { void this.retrySettlement(worktreeId); }, 5000).unref?.();
+        return;
       }
     }
     if (holder && sessionId) {
       const session = this.sessions(projectId).find((row) => row.id === sessionId);
       if (session) this.releaseSessionBinding(session, sessionId);
+    }
+    await this.processQueue(worktreeId);
+  }
+
+  private async retrySettlement(worktreeId: string): Promise<void> {
+    const lock = this.worktreeLocks.get(worktreeId);
+    const pending = lock?.pendingSettlement;
+    if (!lock || !pending) return;
+    const storeDir = this.storeOf(pending.projectId);
+    try {
+      updateTask(storeDir, pending.taskId, { status: 'done' });
+      releaseShared(storeDir, pending.taskId);
+    } catch {
+      setTimeout(() => { void this.retrySettlement(worktreeId); }, 5000).unref?.();
+      return;
+    }
+    this.worktreeLocks.delete(worktreeId);
+    if (pending.personaId && pending.sessionId) {
+      const session = this.sessions(pending.projectId).find((row) => row.id === pending.sessionId);
+      if (session) this.releaseSessionBinding(session, pending.sessionId);
     }
     await this.processQueue(worktreeId);
   }
@@ -1423,6 +1449,7 @@ export class SessionSupervisor {
     if (!worktree) return 'dropped';
     if (this.masterBlocks(projectId, worktree.id, persona.id)) return 'retry';
     const lock = this.lockOf(worktree.id);
+    if (lock.pendingSettlement) return 'retry';
     if (lock.holder && lock.holder !== persona.id) return 'retry';
     // The worktree is free: park whoever still holds its session or its binding.
     const running = this.sessions(projectId)
