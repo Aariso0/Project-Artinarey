@@ -296,11 +296,12 @@ export class OpencodeAdapter {
   }
 
   async readSessionStatus(state: ServeState, sessionId: string): Promise<OpencodeSessionStatus> {
-    const result = await this.request(
-      state, `/api/session/${encodeURIComponent(sessionId)}`, 'GET',
-    ) as { status?: unknown };
-    const status = result?.status;
-    return status === 'busy' || status === 'idle' || status === 'retry' ? status : 'unknown';
+    const result = await this.request(state, '/api/session/active', 'GET');
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return 'unknown';
+    const active = (result as Record<string, unknown>)[sessionId];
+    if (active === undefined) return 'idle';
+    const type = (active as { type?: unknown }).type;
+    return type === 'retry' ? 'retry' : 'busy';
   }
 
   /** Child sessions are the subagents; a busy child keeps the parent busy. */

@@ -209,7 +209,10 @@ test('readMessages and readSessionStatus read the vendor session over REST', asy
     const { fetchImpl, calls } = fakeFetch((call) => ({
       ok: true,
       status: 200,
-      body: call.url.endsWith('/message') ? messages : { status: 'busy' },
+      body: call.url.endsWith('/message') ? messages
+        : call.url.endsWith('/api/session/active')
+          ? { data: { 'vendor-1': { type: 'running' }, 'vendor-2': { type: 'retry' } } }
+          : {},
     }));
     const serve = new OpencodeAdapter({
       stateFile: s.stateFile, logDir: s.logDir, fetchImpl,
@@ -220,8 +223,10 @@ test('readMessages and readSessionStatus read the vendor session over REST', asy
 
     assert.deepEqual(await serve.readMessages(state, 'vendor-1'), messages);
     assert.equal(await serve.readSessionStatus(state, 'vendor-1'), 'busy');
+    assert.equal(await serve.readSessionStatus(state, 'vendor-2'), 'retry');
+    assert.equal(await serve.readSessionStatus(state, 'vendor-idle'), 'idle');
     const transcript = fetchCalls(calls, '/api/session/vendor-1/message')[0]!;
-    const status = fetchCalls(calls, '/api/session/vendor-1')[0]!;
+    const status = fetchCalls(calls, '/api/session/active')[0]!;
     assert.equal(transcript.method, 'GET');
     assert.match(transcript.headers?.Authorization ?? '', /^Basic /);
     assert.equal(status.method, 'GET');
