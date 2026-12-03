@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   adoptWorktree, branchChangedFiles, buildIndex, changedFiles, claimPersona,
   createPersona, createWorktree, deleteProject, findMarker,
-  listGitWorktrees, loadConfig, openRegistry, planWorktree, readPersona, readTasks,
+  listGitWorktrees, loadConfig, openRegistry, planWorktree, readPersona, readTasks, writePersona,
   reconcileWorktrees, rehomePersona, releasePersona, removeWorktree, resolveIdentity, resolveRepo,
   resolveXdgPaths, roster, rollbackFailedClaim, saveConfig, uncoveredFiles,
   unregisterProject, unregisterWorktree,
@@ -338,6 +338,12 @@ export async function main(
           return 1;
         }
         const removal = unregisterWorktree(registry, project.id, row.id);
+        for (const persona of registry.personas.list(project.id)) {
+          const state = readPersona(project.storeDir, persona.id);
+          if (state.home_worktree_id === row.id) {
+            writePersona(project.storeDir, persona.id, { ...state, home_worktree_id: null });
+          }
+        }
         console.log(`unregistered ${row.path}`);
         if (!removal.auditWritten) {
           console.error(`warning: worktree unregistered but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
@@ -377,6 +383,12 @@ export async function main(
           return 1;
         }
         const removal = removeWorktree(registry, project.id, row.id);
+        for (const persona of registry.personas.list(project.id)) {
+          const state = readPersona(project.storeDir, persona.id);
+          if (state.home_worktree_id === row.id) {
+            writePersona(project.storeDir, persona.id, { ...state, home_worktree_id: null });
+          }
+        }
         console.log(`deleted ${row.path}`);
         if (!removal.auditWritten) {
           console.error(`warning: worktree deleted but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
