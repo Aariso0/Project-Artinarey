@@ -225,14 +225,15 @@ function receiptExists(
 }
 
 /** The assignment notification carries the task id so recovery cannot duplicate it. */
-function taskMailExists(storeDir: string, taskId: string): boolean {
+function taskMailFor(storeDir: string, taskId: string): string | undefined {
   const root = join(storeDir, 'mail');
-  if (!existsSync(root)) return false;
-  return readdirSync(root, { recursive: true }).some((entry) => {
-    if (!String(entry).endsWith('.md')) return false;
+  if (!existsSync(root)) return undefined;
+  for (const entry of readdirSync(root, { recursive: true })) {
+    if (!String(entry).endsWith('.md')) continue;
     const fields = frontmatter(readFileSync(join(root, String(entry)), 'utf8'));
-    return fields.kind === 'task' && fields.in_reply_to === taskId;
-  });
+    if (fields.kind === 'task' && fields.in_reply_to === taskId) return fields.id;
+  }
+  return undefined;
 }
 
 /** The worktree a persona was bound to before this claim, for rollback. */
@@ -765,8 +766,8 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       });
       claimShared(identity.storeDir, taskId, scope);
     }
-    let taskMailId: string | undefined;
-    if (!taskMailExists(identity.storeDir, taskId!)) {
+    let taskMailId = taskMailFor(identity.storeDir, taskId!);
+    if (!taskMailId) {
       try {
         const record = await sendMail(identity.storeDir, {
           from: personaRef(ctx, identity).name, to: [persona.name], subject: `Task: ${title}`,

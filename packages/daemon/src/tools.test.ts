@@ -1488,6 +1488,46 @@ test('assign_task names the committed task on index failure and only reindexes o
   assert.equal(mails[0]?.subject, 'Task: index me');
 });
 
+test('assign_task wakes the existing notification when a reindex retry recovers', async (t) => {
+  const s = setup();
+  const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev', 'Dev');
+  const lead = createPersona(s.registry, s.project.storeDir, s.project.id, 'senior-dev', 'Lead');
+  track(t, s);
+  s.registry.bindings.bind(lead, s.ids[0]!);
+  const index = join(s.paths.cacheRoot, s.project.id, 'index.sqlite');
+  mkdirSync(index, { recursive: true });
+  const woken: string[] = [];
+  const context: RpcContext = {
+    registry: s.registry,
+    paths: s.paths,
+    identity: {
+      projectId: s.project.id, worktreeId: s.ids[0]!, markerDir: s.worktrees[0]!,
+      storeDir: s.project.storeDir, personaId: lead, role: 'senior-dev',
+    },
+    supervisor: {
+      notifyMail: async (_projectId: string, mailId: string) => { woken.push(mailId); },
+    } as unknown as RpcContext['supervisor'],
+  };
+  const args = { persona_id: dev, title: 'wake me', scope: ['docs/b.md'], body: 'do it' };
+
+  const failed = await dispatchTool({ id: '1', method: 'assign_task', params: args }, context);
+  assert.equal(failed.ok, false);
+  if (failed.ok) return;
+  assert.equal(failed.error.code, 'INDEX_ERROR');
+  const taskId = (failed.error as { taskId?: string }).taskId;
+  assert.ok(taskId);
+  assert.deepEqual(woken, []);
+
+  rmSync(index, { recursive: true, force: true });
+  const recovered = await dispatchTool({
+    id: '2', method: 'assign_task', params: { ...args, task_id: taskId },
+  }, context);
+  assert.equal(recovered.ok, true, recovered.ok ? '' : recovered.error.message);
+  const mails = queryMail(index).filter((mail) => mail.kind === 'task');
+  assert.equal(mails.length, 1);
+  assert.deepEqual(woken, [mails[0]!.id]);
+});
+
 test('task_update from done reclaims the lease before reactivating', async (t) => {
   const s = setup();
   const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev', 'Dev');

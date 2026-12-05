@@ -13,4 +13,4 @@
 Waking on every mail was rejected as a receipt and status storm. Carrying the body in the prompt was rejected because it duplicates the read path and cannot display read/unread correctly. Polling only was rejected because an idle agent would never start.
 
 ## Consequences
-The daemon reads unread wake-eligible mail per recipient. Read state stays agent-driven. A user can mark a queued mail read to stop its wake.
+The daemon reads unread wake-eligible mail per recipient. Read state stays agent-driven. A user can mark a queued mail read to stop its wake. `assign_task` and `request_scope` wake only after the index rebuild succeeds; when `assign_task` is retried after an index failure, the retry wakes the already-written notification instead of sending another.
