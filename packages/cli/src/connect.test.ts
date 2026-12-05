@@ -563,6 +563,36 @@ test('worktree delete <name> removes the folder after release', async () => {
   registry.close();
 });
 
+test('worktree remove and delete reject an ambiguous basename without touching either worktree', async () => {
+  const dir = root();
+  const { repo, env, registry, project } = seededRepo(dir);
+  const first = join(dir, 'one', 'review');
+  const second = join(dir, 'two', 'review');
+  mkdirSync(join(dir, 'one'), { recursive: true });
+  mkdirSync(join(dir, 'two'), { recursive: true });
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/review-one', first], { cwd: repo });
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/review-two', second], { cwd: repo });
+  assert.equal(await main(['worktree', 'adopt', first], env, repo), 0);
+  assert.equal(await main(['worktree', 'adopt', second], env, repo), 0);
+  const rows = registry.worktrees.list(project.id).filter((wt) => wt.path === first || wt.path === second);
+  assert.equal(rows.length, 2);
+
+  const removed = await captureMain(['worktree', 'remove', 'review'], env, repo);
+  assert.equal(removed.code, 1);
+  assert.match(removed.err, /ambiguous worktree: review/);
+
+  const deleted = await captureMain(['worktree', 'delete', 'review', '--yes'], env, repo);
+  assert.equal(deleted.code, 1);
+  assert.match(deleted.err, /ambiguous worktree: review/);
+
+  assert.equal(existsSync(first), true);
+  assert.equal(existsSync(second), true);
+  for (const row of rows) {
+    assert.equal(registry.worktrees.list(project.id).some((wt) => wt.id === row.id), true);
+  }
+  registry.close();
+});
+
 test('worktree delete <name> needs an explicit confirmation', async () => {
   const dir = root();
   const { repo, env, registry, project } = seededRepo(dir);

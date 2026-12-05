@@ -69,11 +69,14 @@ function resolveWorktree(registry: RegistryHandle, token: string): Resolution {
   return { id: matches[0]?.id };
 }
 
-function localWorktree(registry: RegistryHandle, projectId: string, token: string) {
+function localWorktree(registry: RegistryHandle, projectId: string, token: string): Resolution {
   const rows = registry.worktrees.list(projectId);
-  return rows.find((worktree) => worktree.id === token)
-    ?? rows.find((worktree) => basename(worktree.path) === token)
-    ?? rows.find((worktree) => worktree.branch === token || worktree.branch === `artinarey/${token}`);
+  const exact = rows.find((worktree) => worktree.id === token);
+  if (exact) return { id: exact.id };
+  const matches = rows.filter((worktree) => basename(worktree.path) === token
+    || worktree.branch === token || worktree.branch === `artinarey/${token}`);
+  if (matches.length > 1) return { error: `ambiguous worktree: ${token}` };
+  return { id: matches[0]?.id };
 }
 
 /** Bindings have no by-persona lookup, so find the worktree this persona came from. */
@@ -332,7 +335,14 @@ export async function main(
           console.error(`unknown project: ${marker.marker.project_id}`);
           return 1;
         }
-        const row = localWorktree(registry, project.id, name);
+        const resolved = localWorktree(registry, project.id, name);
+        if (resolved.error) {
+          console.error(resolved.error);
+          return 1;
+        }
+        const row = resolved.id
+          ? registry.worktrees.list(project.id).find((worktree) => worktree.id === resolved.id)
+          : undefined;
         if (!row) {
           console.error(`unknown worktree: ${name}`);
           return 1;
@@ -377,7 +387,14 @@ export async function main(
           console.error(`unknown project: ${marker.marker.project_id}`);
           return 1;
         }
-        const row = localWorktree(registry, project.id, name);
+        const resolved = localWorktree(registry, project.id, name);
+        if (resolved.error) {
+          console.error(resolved.error);
+          return 1;
+        }
+        const row = resolved.id
+          ? registry.worktrees.list(project.id).find((worktree) => worktree.id === resolved.id)
+          : undefined;
         if (!row) {
           console.error(`unknown worktree: ${name}`);
           return 1;
