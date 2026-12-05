@@ -82,7 +82,7 @@ const SCHEMA = `
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),
     role TEXT NOT NULL,
-    name TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
     vendor TEXT,
     last_vendor_session_id TEXT,
     UNIQUE(project_id, name)

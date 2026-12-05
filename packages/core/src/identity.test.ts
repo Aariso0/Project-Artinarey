@@ -230,6 +230,10 @@ test('personas share a role, get unique default names and reject a taken rename'
     () => createPersona(s.registry, s.storeDir, s.project.id, 'developer', 'developer A'),
     (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
   );
+  assert.throws(
+    () => createPersona(s.registry, s.storeDir, s.project.id, 'developer', 'DEVELOPER A'),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
 
   s.registry.personas.rename(second, 'developer C');
   assert.equal(s.registry.personas.get(second)?.name, 'developer C');
@@ -237,7 +241,24 @@ test('personas share a role, get unique default names and reject a taken rename'
     () => s.registry.personas.rename(first, 'developer C'),
     (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
   );
+  assert.throws(
+    () => s.registry.personas.rename(first, 'DEVELOPER C'),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
   assert.equal(s.registry.personas.get(first)?.name, 'developer A');
+  s.registry.close();
+});
+
+test('createPersona refuses a second senior-developer persona per project', () => {
+  const s = setup();
+  createPersona(s.registry, s.storeDir, s.project.id, 'senior-dev', 'Lead');
+  assert.throws(
+    () => createPersona(s.registry, s.storeDir, s.project.id, 'senior-dev', 'Other lead'),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
+  assert.equal(
+    s.registry.personas.list(s.project.id).filter((p) => p.role === 'senior-dev').length, 1,
+  );
   s.registry.close();
 });
 

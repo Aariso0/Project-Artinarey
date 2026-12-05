@@ -250,6 +250,10 @@ export function createPersona(
   role: string,
   name?: string,
 ): string {
+  if (role === 'senior-dev'
+      && registry.personas.list(projectId).some((persona) => persona.role === 'senior-dev')) {
+    throw new ArtinareyError('INVALID_INPUT', 'one senior-dev persona is allowed per project');
+  }
   const displayName = name && name.trim() ? name.trim() : defaultPersonaName(registry, projectId, role);
   const persona = registry.personas.create({ projectId, role, name: displayName });
   const dir = personaDir(storeDir, persona.id);

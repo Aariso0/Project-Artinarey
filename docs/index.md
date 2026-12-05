@@ -28,3 +28,4 @@ Read this file before searching the rest of `docs/`.
 | [0022-composed-role-cards](decisions/0022-composed-role-cards.md) | How shared rules and role cards compose, and what each role must output. |
 | [0023-my-mail-tab](decisions/0023-my-mail-tab.md) | Why My mail lists metadata but reads one body on demand. |
 | [0024-roster-full-ids](decisions/0024-roster-full-ids.md) | Why the agent roster prints full persona and worktree ids. |
+| [0025-persona-name-case-insensitive](decisions/0025-persona-name-case-insensitive.md) | Why `Dev` and `dev` are the same persona name in one project. |

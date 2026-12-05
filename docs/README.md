@@ -30,3 +30,4 @@
 - [0022-composed-role-cards.md](decisions/0022-composed-role-cards.md)
 - [0023-my-mail-tab.md](decisions/0023-my-mail-tab.md)
 - [0024-roster-full-ids.md](decisions/0024-roster-full-ids.md)
+- [0025-persona-name-case-insensitive.md](decisions/0025-persona-name-case-insensitive.md)
