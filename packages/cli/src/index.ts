@@ -79,6 +79,23 @@ function localWorktree(registry: RegistryHandle, projectId: string, token: strin
   return { id: matches[0]?.id };
 }
 
+async function stopProjectSessions(
+  paths: ReturnType<typeof resolveXdgPaths>, projectId: string,
+): Promise<void> {
+  if (!(await daemonStatus(paths))) return;
+  const listed = await callDaemon(paths, 'sessions', { projectId });
+  if (!listed.ok) throw new ArtinareyError('STORE_OFFLINE', listed.error.message);
+  const sessions = (listed.result as { sessions?: Array<{ id: string; status: string }> }).sessions ?? [];
+  for (const session of sessions) {
+    if (session.status !== 'running') continue;
+    const stopped = await callDaemon(paths, 'stop_session', { id: session.id }, 30000);
+    if (!stopped.ok) throw new ArtinareyError('STORE_OFFLINE', stopped.error.message);
+    if (!(stopped.result as { stopped?: boolean }).stopped) {
+      throw new ArtinareyError('STORE_OFFLINE', `session did not stop: ${session.id}`);
+    }
+  }
+}
+
 /** Bindings have no by-persona lookup, so find the worktree this persona came from. */
 function boundWorktree(
   registry: RegistryHandle, personaId: string,
@@ -190,7 +207,9 @@ export async function main(
       return 2;
     }
     try {
-      const registry = openRegistry(resolveXdgPaths(env).registryFile);
+      const paths = resolveXdgPaths(env);
+      await stopProjectSessions(paths, projectId);
+      const registry = openRegistry(paths.registryFile);
       try {
         const result = unregisterProject(registry, projectId);
         console.log(`unregistered project ${projectId}`);
@@ -214,7 +233,9 @@ export async function main(
       return 2;
     }
     try {
-      const registry = openRegistry(resolveXdgPaths(env).registryFile);
+      const paths = resolveXdgPaths(env);
+      await stopProjectSessions(paths, projectId);
+      const registry = openRegistry(paths.registryFile);
       try {
         const result = deleteProject(registry, projectId);
         console.log(`deleted project ${projectId}`);

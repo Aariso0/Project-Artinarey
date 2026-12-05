@@ -624,6 +624,43 @@ test('project remove <id> keeps folders but clears Artinarey rows', async () => 
   registry.close();
 });
 
+test('project remove and delete stop running daemon sessions first and refuse when a stop fails', async () => {
+  const dir = root();
+  const { env, registry, project } = seededRepo(dir);
+  const paths = resolveXdgPaths(env);
+  const stopped: string[] = [];
+  let stopResult = true;
+  const server = createRpcServer(paths.socketPath, undefined, {
+    registry,
+    paths,
+    supervisor: {
+      sessions: () => [
+        { id: 'running', status: 'running' },
+        { id: 'ended', status: 'ended' },
+      ],
+      stopSession: async (id: string) => { stopped.push(id); return stopResult; },
+    },
+  } as unknown as RpcContext, undefined, loadOrCreateOperatorToken(paths));
+  await server.start();
+  try {
+    stopResult = false;
+    const refused = await captureMain(['project', 'remove', project.id], env, dir);
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /session did not stop: running/);
+    assert.equal(registry.projects.list().length, 1);
+
+    stopResult = true;
+    stopped.length = 0;
+    const removed = await captureMain(['project', 'remove', project.id], env, dir);
+    assert.equal(removed.code, 0, removed.err);
+    assert.deepEqual(stopped, ['running']);
+    assert.deepEqual(registry.projects.list(), []);
+  } finally {
+    await server.close();
+    registry.close();
+  }
+});
+
 test('project delete <id> needs an explicit confirmation and then removes the repository', async () => {
   const dir = root();
   const { repo, env, registry, project } = seededRepo(dir);
