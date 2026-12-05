@@ -13,4 +13,4 @@ Worktree `remove` unregisters only: it clears the registry row, sessions and mar
 Keeping one worktree action would force every unregistration to delete user files. Deleting only Artinarey's store on project delete would leave the repository behind, which is not what the user chose.
 
 ## Consequences
-CLI and GUI commands must expose all four actions with distinct labels. A worktree unregistration leaves a normal Git worktree that can be adopted again. A project deletion is irreversible and must stop running sessions first.
+CLI and GUI commands must expose all four actions with distinct labels. A worktree unregistration leaves a normal Git worktree that can be adopted again. A project deletion is irreversible and must stop running sessions first. When a running session's interrupt cannot be confirmed, the removal aborts and keeps the binding and registration so nothing is detached from a session that may still execute.

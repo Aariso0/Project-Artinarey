@@ -352,11 +352,22 @@ function sessionsOf(
 async function stopRunningSessions(
   ctx: RpcContext, projectId: string, worktreeId?: string,
 ): Promise<void> {
-  if (!ctx.supervisor) return;
-  const sessions = sessionsOf(ctx.supervisor, ctx, projectId)
+  const supervisor = ctx.supervisor;
+  if (!supervisor) return;
+  const sessions = sessionsOf(supervisor, ctx, projectId)
     .filter((session) => session.status === 'running'
       && (!worktreeId || session.worktreeId === worktreeId));
-  for (const session of sessions) await ctx.supervisor.hardStopSession(session.id);
+  for (const session of sessions) {
+    if (await supervisor.hardStopSession(session.id)) continue;
+    const stillRunning = sessionsOf(supervisor, ctx, projectId)
+      .some((row) => row.id === session.id && row.status === 'running');
+    if (stillRunning) {
+      throw new ArtinareyError(
+        'STORE_OFFLINE',
+        `could not stop running session ${session.id}; nothing was removed`,
+      );
+    }
+  }
 }
 
 function limitOf(value: unknown): number {

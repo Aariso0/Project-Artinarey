@@ -461,6 +461,29 @@ test('removeWorktree and removeProject keep folders but clear registry rows', as
   assert.deepEqual(s.registry.projects.list(), []);
 });
 
+test('removeWorktree aborts when a running session cannot be stopped', async (t) => {
+  const s = setup();
+  track(t, s);
+  mkdirSync(s.project.storeDir, { recursive: true });
+  seedRunningSession(s, s.personaIds[0]!, s.worktreeIds[0]!);
+  const summaries = readSessions(sessionLogFile(s.paths.cacheRoot, s.project.id));
+  const supervisor = supervisorCtx(s, {
+    sessions: () => summaries,
+    hardStopSession: async () => false,
+  });
+
+  const response = await handleGuiRequest({
+    id: '1', method: 'gui.removeWorktree',
+    params: { projectId: s.project.id, worktreeId: s.worktreeIds[0] },
+  }, supervisor);
+
+  assert.equal(response.ok, false);
+  if (!response.ok) assert.equal(response.error.code, 'STORE_OFFLINE');
+  assert.equal(s.registry.worktrees.list(s.project.id)
+    .some((worktree) => worktree.id === s.worktreeIds[0]), true);
+  assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[0]!)?.id, s.personaIds[0]);
+});
+
 test('removeWorktree releases a bound persona and unassigns its home', async (t) => {
   const s = setup();
   track(t, s);
