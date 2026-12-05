@@ -992,6 +992,29 @@ test('a stopped session keeps a binding it did not create', async () => {
   }
 });
 
+test('a stopped session does not release a binding authorized only by an older session', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const personaId = s.devs[0]!;
+    const worktreeId = s.worktreeIds[1]!;
+    const first = await s.supervisor.startForUser(s.project.id, personaId, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : `${first.code}: ${first.message}`);
+    if (!first.ok) return;
+    assert.equal(await s.supervisor.stopSession(first.session.id), true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId), undefined);
+
+    s.registry.bindings.bind(personaId, worktreeId);
+    const second = await s.supervisor.startForUser(s.project.id, personaId, 'again');
+    assert.equal(second.ok, true, second.ok ? '' : `${second.code}: ${second.message}`);
+    if (!second.ok) return;
+    assert.equal(await s.supervisor.stopSession(second.session.id), true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, personaId);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('each Chat first prompt gets its own msg_ id', async () => {
   async function startInFreshProject(): Promise<string | undefined> {
     const s = setup(2);

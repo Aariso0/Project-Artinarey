@@ -1684,7 +1684,9 @@ export class SessionSupervisor {
     if (!personaId || !worktreeId) return;
     const rows = this.registry.sessions.list(session.projectId)
       .filter((row) => row.worktreeId === worktreeId && row.personaId === personaId);
-    if (!this.restoredWakeBindings.has(sessionId) && !rows.some((row) => row.createdBinding)) return;
+    const ownsBinding = this.restoredWakeBindings.has(sessionId)
+      || rows.some((row) => row.id === sessionId && row.createdBinding);
+    if (!ownsBinding) return;
     if (rows.some((row) => row.id !== sessionId && !row.endedAt)) return;
     this.restoredWakeBindings.delete(sessionId);
     const bound = this.registry.bindings.forWorktree(worktreeId);
