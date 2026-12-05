@@ -96,6 +96,30 @@ async function stopProjectSessions(
   }
 }
 
+function personaHomes(
+  registry: RegistryHandle, project: { id: string; storeDir: string }, worktreeId: string,
+): Array<{ id: string; state: ReturnType<typeof readPersona> }> {
+  const homes: Array<{ id: string; state: ReturnType<typeof readPersona> }> = [];
+  for (const persona of registry.personas.list(project.id)) {
+    const state = readPersona(project.storeDir, persona.id);
+    if (state.home_worktree_id === worktreeId) homes.push({ id: persona.id, state });
+  }
+  return homes;
+}
+
+function clearPersonaHomes(
+  project: { storeDir: string }, homes: Array<{ id: string; state: ReturnType<typeof readPersona> }>,
+  worktreeId: string,
+): void {
+  for (const { id, state } of homes) {
+    try {
+      writePersona(project.storeDir, id, { ...state, home_worktree_id: null });
+    } catch (err) {
+      console.error(`warning: worktree ${worktreeId} was removed but persona ${id} still points at it: ${(err as Error).message}`);
+    }
+  }
+}
+
 /** Bindings have no by-persona lookup, so find the worktree this persona came from. */
 function boundWorktree(
   registry: RegistryHandle, personaId: string,
@@ -368,13 +392,9 @@ export async function main(
           console.error(`unknown worktree: ${name}`);
           return 1;
         }
+        const homes = personaHomes(registry, project, row.id);
         const removal = unregisterWorktree(registry, project.id, row.id);
-        for (const persona of registry.personas.list(project.id)) {
-          const state = readPersona(project.storeDir, persona.id);
-          if (state.home_worktree_id === row.id) {
-            writePersona(project.storeDir, persona.id, { ...state, home_worktree_id: null });
-          }
-        }
+        clearPersonaHomes(project, homes, row.id);
         console.log(`unregistered ${row.path}`);
         if (!removal.auditWritten) {
           console.error(`warning: worktree unregistered but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
@@ -420,13 +440,9 @@ export async function main(
           console.error(`unknown worktree: ${name}`);
           return 1;
         }
+        const homes = personaHomes(registry, project, row.id);
         const removal = removeWorktree(registry, project.id, row.id);
-        for (const persona of registry.personas.list(project.id)) {
-          const state = readPersona(project.storeDir, persona.id);
-          if (state.home_worktree_id === row.id) {
-            writePersona(project.storeDir, persona.id, { ...state, home_worktree_id: null });
-          }
-        }
+        clearPersonaHomes(project, homes, row.id);
         console.log(`deleted ${row.path}`);
         if (!removal.auditWritten) {
           console.error(`warning: worktree deleted but audit event was not written: ${removal.auditError ?? 'unknown error'}`);

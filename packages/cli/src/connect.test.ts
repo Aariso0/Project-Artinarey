@@ -563,6 +563,28 @@ test('worktree delete <name> removes the folder after release', async () => {
   registry.close();
 });
 
+test('worktree remove aborts before removal when a persona record cannot be read', async () => {
+  const dir = root();
+  const { repo, env, registry, project } = seededRepo(dir);
+  const target = join(repo, '.worktrees', 'broken-state');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/broken-state', target], { cwd: repo });
+  assert.equal(await main(['worktree', 'adopt', target], env, repo), 0);
+  const row = registry.worktrees.list(project.id).find((wt) => wt.path === target);
+  assert.ok(row);
+  const resident = createPersona(registry, project.storeDir, project.id, 'dev-resident', 'Resident');
+  writePersona(project.storeDir, resident, { ...readPersona(project.storeDir, resident), home_worktree_id: row.id });
+  const broken = createPersona(registry, project.storeDir, project.id, 'dev-broken', 'Broken');
+  writeFileSync(join(project.storeDir, 'personas', broken, 'persona.json'), '{ not json');
+
+  const result = await captureMain(['worktree', 'remove', 'broken-state'], env, repo);
+
+  assert.equal(result.code, 1);
+  assert.match(result.err, /worktree remove failed/);
+  assert.equal(registry.worktrees.list(project.id).some((wt) => wt.id === row.id), true);
+  assert.equal(readPersona(project.storeDir, resident).home_worktree_id, row.id);
+  registry.close();
+});
+
 test('worktree remove and delete reject an ambiguous basename without touching either worktree', async () => {
   const dir = root();
   const { repo, env, registry, project } = seededRepo(dir);
