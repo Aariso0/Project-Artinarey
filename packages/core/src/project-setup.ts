@@ -7,7 +7,7 @@ import { ArtinareyError } from './errors.ts';
 import { newId } from './ids.ts';
 import { projectStore, resolveXdgPaths } from './paths.ts';
 import { openRegistry, type Project, type Registry } from './registry.ts';
-import { auditProjectRemoval, findMarker, writeMarker } from './identity.ts';
+import { auditProjectRemoval, findMarker, readMarker, writeMarker } from './identity.ts';
 import { installHooks } from './hooks.ts';
 import { ensureExcludeBlock, globalIgnoreCoverage, listGitWorktrees, resolveRepo } from './worktree.ts';
 
@@ -124,27 +124,51 @@ export function unregisterProject(registry: Registry, projectId: string): Projec
   return { removed: true, ...audit };
 }
 
+function assertOwnedWorktree(project: Project, path: string): void {
+  const marker = readMarker(path);
+  if (!marker) {
+    throw new ArtinareyError(
+      'INVALID_INPUT',
+      `refusing to delete worktree without an Artinarey marker: ${path}`,
+    );
+  }
+  if (marker.project_id !== project.id) {
+    throw new ArtinareyError(
+      'INVALID_INPUT',
+      `refusing to delete worktree from another project: ${path}`,
+    );
+  }
+}
+
 export function deleteProject(registry: Registry, projectId: string): ProjectRemovalResult {
   const project = registry.projects.get(projectId);
   if (!project) throw new ArtinareyError('NOT_FOUND', `unknown project: ${projectId}`);
   const root = assertDeletablePath(dirname(project.repoCommonDir), 'repository');
-  let commonDir: string;
-  try {
-    commonDir = resolveRepo(root).commonDir;
-  } catch {
-    throw new ArtinareyError('INVALID_INPUT', `repository root is not a git repository: ${root}`);
-  }
-  if (commonDir !== resolve(project.repoCommonDir)) {
-    throw new ArtinareyError('INVALID_INPUT', 'repository root does not match the registered project');
-  }
   const store = assertDeletablePath(project.storeDir, 'store');
-  const audit = writeProjectAudit(project, 'deleted');
   const worktrees = [...new Set(registry.worktrees.list(projectId).map((row) => resolve(row.path)))];
-  for (const path of worktrees) {
-    if (path === root || path.startsWith(root + sep)) continue;
-    assertDeletablePath(path, 'worktree');
-    rmSync(path, { recursive: true, force: true });
+  const outside = worktrees.filter((path) => path !== root && !path.startsWith(root + sep));
+
+  const repositoryExists = existsSync(root);
+  if (repositoryExists) {
+    let commonDir: string;
+    try {
+      commonDir = resolveRepo(root).commonDir;
+    } catch {
+      throw new ArtinareyError('INVALID_INPUT', `repository root is not a git repository: ${root}`);
+    }
+    if (commonDir !== resolve(project.repoCommonDir)) {
+      throw new ArtinareyError('INVALID_INPUT', 'repository root does not match the registered project');
+    }
   }
+
+  for (const path of outside) {
+    if (!existsSync(path)) continue;
+    assertDeletablePath(path, 'worktree');
+    assertOwnedWorktree(project, path);
+  }
+
+  const audit = writeProjectAudit(project, 'deleted');
+  for (const path of outside) rmSync(path, { recursive: true, force: true });
   rmSync(root, { recursive: true, force: true });
   rmSync(store, { recursive: true, force: true });
   forgetProject(registry, projectId);

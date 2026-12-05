@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { createPersona, findMarker } from './identity.ts';
+import { createPersona, findMarker, writeMarker } from './identity.ts';
+import { ArtinareyError } from './errors.ts';
 import { newId } from './ids.ts';
 import {
   cloneProjectInto, deleteProject, registerProjectAt, unregisterProject,
@@ -59,6 +60,7 @@ function registeredProject(t: TestContext, name: string) {
   registry.worktrees.upsert({
     id: worktreeId, projectId: setup.projectId, path: worktreePath, branch: 'artinarey/dev',
   });
+  writeMarker(worktreePath, setup.projectId, worktreeId);
   const personaId = createPersona(registry, project.storeDir, setup.projectId, 'dev', 'Dev');
   registry.bindings.bind(personaId, worktreeId);
   registry.sessions.append({
@@ -195,4 +197,42 @@ test('deleteProject removes the repository, its worktrees and the store', (t) =>
   assert.deepEqual(s.registry.worktrees.list(s.setup.projectId), []);
   assert.deepEqual(s.registry.personas.list(s.setup.projectId), []);
   assert.deepEqual(s.registry.sessions.list(s.setup.projectId), []);
+});
+
+test('deleteProject refuses a worktree that belongs to another project', (t) => {
+  const s = registeredProject(t, 'foreign-delete');
+  writeMarker(s.worktreePath, newId(), s.worktreeId);
+
+  assert.throws(
+    () => deleteProject(s.registry, s.setup.projectId),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
+  assert.equal(existsSync(s.repo), true);
+  assert.equal(existsSync(s.worktreePath), true);
+  assert.equal(existsSync(s.storeDir), true);
+  assert.equal(s.registry.projects.get(s.setup.projectId)?.id, s.setup.projectId);
+});
+
+test('deleteProject refuses an existing worktree without a marker', (t) => {
+  const s = registeredProject(t, 'unmarked-delete');
+  rmSync(join(s.worktreePath, '.artinarey.json'));
+
+  assert.throws(
+    () => deleteProject(s.registry, s.setup.projectId),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
+  assert.equal(existsSync(s.repo), true);
+  assert.equal(existsSync(s.worktreePath), true);
+});
+
+test('deleteProject finishes after the repository was already removed', (t) => {
+  const s = registeredProject(t, 'partial-delete');
+  rmSync(s.repo, { recursive: true, force: true });
+
+  deleteProject(s.registry, s.setup.projectId);
+
+  assert.equal(existsSync(s.worktreePath), false);
+  assert.equal(existsSync(s.storeDir), false);
+  assert.deepEqual(s.registry.projects.list(), []);
+  assert.deepEqual(s.registry.worktrees.list(s.setup.projectId), []);
 });
