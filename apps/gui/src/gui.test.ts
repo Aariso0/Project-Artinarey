@@ -8,8 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   App, AppView, appendChatReply, cancelPendingChat, chatPersonaRoles, chatThread,
   confirmationCopy, createAgentHandlers, createMailHandlers, createPersonaWithOutcome,
-  createScopeGuard, initialScopeState, loadSnapshots, mailRecipientOptions, reconnectMcp,
-  reconnectNotice, refreshLoadedScope, scopeReducer, scopedMailQuery, sendChatToPersona,
+  createScopeGuard, initialScopeState, loadSnapshots, mailRecipientOptions, myMailQuery,
+  reconnectMcp, reconnectNotice, refreshLoadedScope, scopeReducer, scopedMailQuery, sendChatToPersona,
   typedError, type PendingChatDecide, type ScopeState, type Snapshots,
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
@@ -17,9 +17,9 @@ import {
   CHAT_SENT_TEXT, chatAwaitingApprovalText, chatStartedText,
 } from '../../../packages/core/src/reply.ts';
 import {
-  AgentsView, ApprovalsView, AuditView, ChatView, MailView, canCreatePersona, chatEntries,
-  newPersonaRoleOptions, PreMergeView, ProjectView, SessionsView, STANDARD_ROLES, StorageView,
-  TasksView, WorktreeView,
+  AgentsView, ApprovalsView, AuditView, ChatView, MailReadingPane, MailView, MyMailView,
+  canCreatePersona, chatEntries, newPersonaRoleOptions, PreMergeView, ProjectView, SessionsView,
+  STANDARD_ROLES, StorageView, TasksView, WorktreeView,
 } from './components.tsx';
 import { WORKSPACE_TABS, matchShortcut } from './shortcuts.ts';
 
@@ -45,6 +45,15 @@ const snapshots: Snapshots = {
     to: ['dev0', 'dev1'], toIds: ['agent-1', 'agent-2'],
     cc: ['senior-dev'], ccIds: ['agent-0'], subject: 'Subject: seeded route', kind: 'note',
     createdAt: '2026-11-24T10:00:00.000Z', read: false,
+  }],
+  myMail: [{
+    id: 'mail-user-1', thread: 'thread-2', from: 'Senior Dev', fromId: 'agent-0',
+    to: ['user'], toIds: ['user'], cc: [], ccIds: [], subject: 'Report: gate shipped',
+    kind: 'status', createdAt: '2026-11-26T08:00:00.000Z', read: false,
+  }, {
+    id: 'mail-user-2', thread: 'thread-2', from: 'Tester', fromId: 'agent-3',
+    to: ['user'], toIds: ['user'], cc: [], ccIds: [], subject: 'Report: loop clean',
+    kind: 'status', createdAt: '2026-11-25T08:00:00.000Z', read: true,
   }],
   tasks: [{
     id: 'task-1', title: 'Ship the gate', status: 'active', assignee: 'dev0',
@@ -139,19 +148,20 @@ function renderAppView(state?: ScopeState): string {
   }));
 }
 
-test('the full window renders real state, controls and the five workspace tabs', () => {
+test('the full window renders real state, controls and the six workspace tabs', () => {
   const html = renderApp();
   for (const value of ['Artinarey', 'Senior Dev', 'Dev Zero', 'Dev One', 'Ship the gate',
     '1,073,741,824', '536,870,912', 'worktree-1', '/tmp/artinarey/store']) {
     assert.ok(html.includes(value), `${value} is visible`);
   }
   for (const label of ['Overview', 'Chat', 'Approvals', 'Storage',
-    'Tasks &amp; leases', 'Sessions', 'Pre-merge', 'Audit', 'Agents', 'Add project', 'New worktree',
-    'New persona', 'Adopt', 'Reconnect MCP']) {
+    'Tasks &amp; leases', 'Sessions', 'Pre-merge', 'Audit', 'Agents', 'My mail', 'Add project',
+    'New worktree', 'New persona', 'Adopt', 'Reconnect MCP']) {
     assert.ok(html.includes(label), `${label} is present`);
   }
-  assert.equal(html.match(/role="tab"/g)?.length, 5);
+  assert.equal(html.match(/role="tab"/g)?.length, 6);
   assert.equal(html.match(/<select\b/g)?.length, 3);
+  assert.match(html, /My mail<\/span>.*?tab-badge.*?>1</s, 'one unread message is badged');
   assert.ok(html.includes('logo-dark.svg'), 'the transparent in-app mark is used');
   assert.doesNotMatch(html, /#0d1117|#161b22|#30363d/);
   assert.match(html, /role="switch"/);
@@ -195,6 +205,20 @@ test('view components render their own empty and loaded states', () => {
   const premerge = renderView(createElement(PreMergeView, { rows: snapshots.preMerge }));
   assert.match(premerge, /lease scopes verified/);
 
+  const emptyMail = renderView(createElement(MyMailView, {
+    mail: [], api: offlineApi, projectId: 'project-1', onReadChange: () => {},
+  }));
+  assert.match(emptyMail, /No mail yet/);
+  assert.match(emptyMail, /Select a message/);
+
+  const myMail = renderView(createElement(MyMailView, {
+    mail: snapshots.myMail, api: offlineApi, projectId: 'project-1', onReadChange: () => {},
+  }));
+  assert.match(myMail, /Report: gate shipped/);
+  assert.match(myMail, /Report: loop clean/);
+  assert.match(myMail, /2 messages · 1 unread/);
+  assert.equal(myMail.match(/class="mailbox-row[ "]/g)?.length, 2);
+
   const chat = renderView(createElement(ChatView, {
     replies: [], roles: chatPersonaRoles(snapshots.personas), selectedRole: '',
     onSelectRole: () => {}, onSend: async () => true, busy: false,
@@ -210,6 +234,43 @@ test('view components render their own empty and loaded states', () => {
   assert.match(storage, /Storage settings/);
   assert.match(storage, /Move store/);
   assert.match(storage, /\/tmp\/artinarey/);
+});
+
+test('the mail reading pane shows the full body, loading and error states', () => {
+  const mail = snapshots.myMail[0]!;
+  const readMail = { ...mail, read: true };
+  const ready = renderView(createElement(MailReadingPane, {
+    mail: readMail,
+    reading: {
+      status: 'ready',
+      body: {
+        id: mail.id, from: mail.from, fromId: mail.fromId, subject: mail.subject,
+        kind: mail.kind, createdAt: mail.createdAt, body: 'Loop passed.\nShip it.',
+      },
+    },
+    onRetry: () => {},
+    onMarkUnread: () => {},
+  }));
+  assert.match(ready, /Report: gate shipped/);
+  assert.match(ready, /Loop passed\.\nShip it\./);
+  assert.match(ready, /aria-label="Message body"/);
+  assert.match(ready, /Mark mail unread Report: gate shipped/);
+
+  const loading = renderView(createElement(MailReadingPane, {
+    mail, reading: { status: 'loading' }, onRetry: () => {}, onMarkUnread: () => {},
+  }));
+  assert.match(loading, /aria-busy="true"/);
+  assert.match(loading, /aria-label="Loading"/);
+
+  const failed = renderView(createElement(MailReadingPane, {
+    mail,
+    reading: { status: 'error', message: 'This message is not addressed to you.' },
+    onRetry: () => {},
+    onMarkUnread: () => {},
+  }));
+  assert.match(failed, /Message unavailable/);
+  assert.match(failed, /not addressed to you/);
+  assert.match(failed, /Try again/);
 });
 
 test('every worktree gets an auto-approve toggle, including worktrees without a lease', () => {
@@ -351,8 +412,9 @@ test('createApi invokes only the daemon_call command for every feature', async (
   await api.mailRead('project-1', 'mail-1', true, 'agent-1');
   await api.mailDelete('project-1', 'mail-1');
   await api.mailEdit('project-1', 'mail-1', { subject: 'New subject', body: 'New body' });
+  await api.mailBody('project-1', 'mail-1');
 
-  assert.equal(calls.length, 50);
+  assert.equal(calls.length, 51);
   assert.deepEqual([...new Set(calls.map((call) => call.command))], ['daemon_call']);
   assert.deepEqual(calls[18], {
     command: 'daemon_call', args: {
@@ -409,6 +471,7 @@ test('createApi invokes only the daemon_call command for every feature', async (
     { command: 'daemon_call', args: { method: 'gui.mailRead', params: { projectId: 'project-1', mailId: 'mail-1', read: true, personaId: 'agent-1' } } },
     { command: 'daemon_call', args: { method: 'gui.mailDelete', params: { projectId: 'project-1', mailId: 'mail-1' } } },
     { command: 'daemon_call', args: { method: 'gui.mailEdit', params: { projectId: 'project-1', mailId: 'mail-1', subject: 'New subject', body: 'New body' } } },
+    { command: 'daemon_call', args: { method: 'gui.mailBody', params: { projectId: 'project-1', mailId: 'mail-1' } } },
   ]);
 });
 
@@ -474,7 +537,7 @@ test('loadSnapshots returns data and skips scoped calls without a project', asyn
 
   const scopedCalls: string[] = [];
   const scoped = await loadSnapshots(recordingApi(scopedCalls), 'project-1', 'dev0');
-  assert.equal(scopedCalls.length, 15);
+  assert.equal(scopedCalls.length, 16);
   assert.ok(scopedCalls.includes('mail'));
   assert.ok(scopedCalls.includes('tasks'));
   assert.ok(scopedCalls.includes('agents'));
@@ -483,6 +546,7 @@ test('loadSnapshots returns data and skips scoped calls without a project', asyn
   assert.ok(scopedCalls.includes('pendingWakes'));
   assert.deepEqual(scoped.projects, snapshots.projects);
   assert.deepEqual(scoped.personas, []);
+  assert.deepEqual(scoped.myMail, []);
 });
 
 test('createApi rejects every malformed reply with BAD_RESPONSE', async () => {
@@ -592,6 +656,7 @@ test('scope helpers derive mail recipients and typed errors', () => {
   assert.deepEqual(mailRecipientOptions(snapshots.personas), ['all', 'senior-dev', 'dev0', 'dev1']);
   assert.deepEqual(scopedMailQuery('project-1', 'all'), { projectId: 'project-1', personaId: 'user' });
   assert.deepEqual(scopedMailQuery('project-1', 'dev0'), { projectId: 'project-1', recipient: 'dev0', personaId: 'user' });
+  assert.deepEqual(myMailQuery('project-1'), { projectId: 'project-1', recipient: 'user', personaId: 'user' });
   assert.deepEqual(typedError({ code: 'X', message: 'y' }), { code: 'X', message: 'y' });
   assert.deepEqual(typedError('bad'), { code: 'INTERNAL_ERROR', message: 'bad' });
 });
@@ -947,7 +1012,7 @@ test('frontend sources keep the webview free of credentials, ports and HTTP', ()
     'agentNewSession', 'agentRestart', 'agentStop', 'agents', 'approvals', 'approve', 'audit',
     'autoApprove', 'chat', 'chatNewSession', 'chatThread', 'cloneProject', 'createPersona',
     'createWorktree', 'adoptWorktree', 'deleteProject', 'deleteWorktree', 'editTodo', 'leases',
-    'locks', 'mail', 'mailDelete', 'mailEdit', 'mailRead', 'masterLock', 'moveDeleteOld',
+    'locks', 'mail', 'mailBody', 'mailDelete', 'mailEdit', 'mailRead', 'masterLock', 'moveDeleteOld',
     'movePreflight', 'moveStart', 'moveStatus', 'moveUndo', 'openProject', 'pendingWakes',
     'personas', 'preMerge', 'projects', 'queue', 'queueCancel', 'queueJump', 'queueMove',
     'reconnectOpencode', 'removeProject', 'removeWorktree', 'renamePersona', 'sessions',

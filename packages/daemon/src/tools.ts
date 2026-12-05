@@ -252,11 +252,11 @@ function boundWorktree(
 function rosterText(entries: ReturnType<typeof roster>): string {
   if (entries.length === 0) return 'Roster is empty. Ask the user which role to start as.';
   return `Roster:\n${entries.map((e) => {
-    const home = e.homeWorktreeId ? e.homeWorktreeId.slice(0, 8) : 'none';
+    const home = e.homeWorktreeId ?? 'none';
     const branch = e.branch ? ` branch:${e.branch}` : '';
     const focus = e.focus ? ` focus:${e.focus.replace(/\s+/g, ' ').slice(0, 160)}` : '';
     const task = e.lastTask ? ` — ${e.lastTask}` : '';
-    return `- ${e.personaId.slice(0, 8)} ${e.role} (${e.name}) ${e.state} home:${home}${branch}${focus}${task}`;
+    return `- ${e.personaId} ${e.role} (${e.name}) ${e.state} home:${home}${branch}${focus}${task}`;
   }).join('\n')}`;
 }
 

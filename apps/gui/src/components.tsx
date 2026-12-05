@@ -5,12 +5,12 @@ import {
   ListChecks, Warning,
 } from '@phosphor-icons/react';
 import type {
-  DaemonError, GuiAgent, GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiLease, GuiMail,
-  GuiMoveStatus, GuiPendingWake, GuiPreMerge, GuiProject, GuiQueueEntry, GuiSession, GuiStorage,
-  GuiTask, GuiWorktree,
+  DaemonError, GuiAgent, GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiApi, GuiLease,
+  GuiMail, GuiMailBody, GuiMoveStatus, GuiPendingWake, GuiPreMerge, GuiProject, GuiQueueEntry,
+  GuiSession, GuiStorage, GuiTask, GuiWorktree,
 } from './api.ts';
 import {
-  Button, Chip, EmptyState, IconButton, Modal, Select, TextArea, TextField, Toggle,
+  Button, Chip, EmptyState, IconButton, Modal, Select, Skeleton, TextArea, TextField, Toggle,
 } from './ui.tsx';
 import { useMotionEnabled, useMotionTransition } from './motion.ts';
 import { CHAT_INPUT_ID, isChatSendShortcut, takeChatFocus } from './shortcuts.ts';
@@ -452,6 +452,181 @@ export function MailView({
           </ul>
         )}
     </Panel>
+  );
+}
+
+export function formatMailTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+export type MyMailReading =
+  | { status: 'empty' }
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; body: GuiMailBody };
+
+export type MyMailViewProps = {
+  mail: GuiMail[];
+  api: GuiApi;
+  projectId: string;
+  busy?: boolean;
+  onReadChange: (mail: GuiMail, read: boolean) => void;
+};
+
+export function MyMailView({
+  mail, api, projectId, busy = false, onReadChange,
+}: MyMailViewProps) {
+  const [selectedId, setSelectedId] = useState('');
+  const [reading, setReading] = useState<MyMailReading>({ status: 'empty' });
+  const [attempt, setAttempt] = useState(0);
+  const selected = mail.find((item) => item.id === selectedId) ?? null;
+  const unread = mail.filter((item) => !item.read).length;
+
+  useEffect(() => {
+    setSelectedId('');
+    setReading({ status: 'empty' });
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!selectedId || !projectId) {
+      setReading({ status: 'empty' });
+      return;
+    }
+    let active = true;
+    setReading({ status: 'loading' });
+    void api.mailBody(projectId, selectedId).then((body) => {
+      if (active) setReading({ status: 'ready', body });
+    }).catch((err: unknown) => {
+      if (active) {
+        setReading({
+          status: 'error',
+          message: err instanceof Error ? err.message : 'This message could not be read.',
+        });
+      }
+    });
+    return () => { active = false; };
+  }, [api, projectId, selectedId, attempt]);
+
+  function open(item: GuiMail): void {
+    if (item.id !== selectedId) setReading({ status: 'loading' });
+    setSelectedId(item.id);
+    if (!item.read) onReadChange(item, true);
+  }
+
+  return (
+    <div className="mailbox">
+      <section className="mailbox-list" aria-label="My mail">
+        <header className="mailbox-head">
+          <div>
+            <h2>My mail</h2>
+            <p>{mail.length === 0 ? 'No messages' : `${mail.length} messages · ${unread} unread`}</p>
+          </div>
+        </header>
+        {mail.length === 0
+          ? <EmptyState title="No mail yet" message="Reports and important mail addressed to you appear here." />
+          : (
+            <ul className="mailbox-rows">
+              {mail.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className={`mailbox-row${selectedId === item.id ? ' is-selected' : ''}${item.read ? '' : ' is-unread'}`}
+                    onClick={() => open(item)}
+                    aria-current={selectedId === item.id ? 'true' : undefined}
+                  >
+                    <span className="mailbox-avatar" aria-hidden="true">
+                      {(item.from.trim()[0] ?? '?').toUpperCase()}
+                    </span>
+                    <span className="mailbox-row-main">
+                      <span className="mailbox-row-top">
+                        <span className="mailbox-from">{item.from}</span>
+                        <time className="mailbox-time" dateTime={item.createdAt}>
+                          {formatMailTime(item.createdAt)}
+                        </time>
+                      </span>
+                      <span className="mailbox-subject">{item.subject}</span>
+                      <span className="mailbox-snippet">
+                        {item.kind} · to {item.to.join(', ')}
+                      </span>
+                    </span>
+                    {!item.read && <span className="mailbox-unread" role="img" aria-label="Unread" />}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+      </section>
+      <MailReadingPane
+        mail={selected}
+        reading={reading}
+        busy={busy}
+        onRetry={() => setAttempt((current) => current + 1)}
+        onMarkUnread={(item) => onReadChange(item, false)}
+      />
+    </div>
+  );
+}
+
+export function MailReadingPane({
+  mail, reading, busy = false, onRetry, onMarkUnread,
+}: {
+  mail: GuiMail | null;
+  reading: MyMailReading;
+  busy?: boolean;
+  onRetry: () => void;
+  onMarkUnread: (mail: GuiMail) => void;
+}) {
+  if (!mail) {
+    return (
+      <section className="mailbox-read" aria-label="Message">
+        <EmptyState title="Select a message" message="Choose a message to read the full report." />
+      </section>
+    );
+  }
+  return (
+    <section
+      className="mailbox-read"
+      aria-label={`Message ${mail.subject}`}
+      aria-live="polite"
+      aria-busy={reading.status === 'loading' || undefined}
+    >
+      <header className="mailbox-read-head">
+        <div>
+          <h2>{mail.subject}</h2>
+          <p className="mailbox-read-meta">
+            <span className="mailbox-from">{mail.from}</span>
+            <span>to {mail.to.join(', ')}</span>
+            <time dateTime={mail.createdAt}>{formatMailTime(mail.createdAt)}</time>
+          </p>
+        </div>
+        <div className="mailbox-read-actions">
+          <Chip>{mail.kind}</Chip>
+          {mail.read && (
+            <Button
+              onClick={() => onMarkUnread(mail)}
+              disabled={busy}
+              ariaLabel={`Mark mail unread ${mail.subject}`}
+            >Mark unread</Button>
+          )}
+        </div>
+      </header>
+      {reading.status === 'loading' && <Skeleton rows={6} />}
+      {reading.status === 'error' && (
+        <EmptyState title="Message unavailable" message={reading.message}>
+          <Button onClick={onRetry}>Try again</Button>
+        </EmptyState>
+      )}
+      {reading.status === 'ready' && (
+        <article className="mailbox-body" aria-label="Message body">{reading.body.body}</article>
+      )}
+      {reading.status === 'empty' && (
+        <EmptyState title="Message not loaded" message="Select this message again to read it." />
+      )}
+    </section>
   );
 }
 

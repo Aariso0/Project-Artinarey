@@ -27,3 +27,6 @@
 - [0019-several-personas-per-role.md](decisions/0019-several-personas-per-role.md)
 - [0020-gui-mail-read-state.md](decisions/0020-gui-mail-read-state.md)
 - [0021-stop-and-hard-stop.md](decisions/0021-stop-and-hard-stop.md)
+- [0022-composed-role-cards.md](decisions/0022-composed-role-cards.md)
+- [0023-my-mail-tab.md](decisions/0023-my-mail-tab.md)
+- [0024-roster-full-ids.md](decisions/0024-roster-full-ids.md)

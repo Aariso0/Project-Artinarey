@@ -9,7 +9,7 @@ import type {
 import { type DaemonError, type GuiApi, type MailQuery } from './api.ts';
 import {
   AdoptDialog, AgentsView, ApprovalsView, AuditView, BlockerModal, ChatView, EditTodoDialog, Logo,
-  MailView, NewPersonaDialog, NewWorktreeDialog, PersonaMissingDialog, PersonaView, PreMergeView,
+  MailView, MyMailView, NewPersonaDialog, NewWorktreeDialog, PersonaMissingDialog, PersonaView, PreMergeView,
   ProjectSetupDialog, ProjectView, RenameAgentDialog, SessionsView, StorageView, TasksView,
   WorktreeView, type AgentHandlers, type MailDraft, type MailHandlers,
 } from './components.tsx';
@@ -25,6 +25,7 @@ export type Snapshots = {
   personas: GuiPersona[];
   worktrees: GuiWorktree[];
   mail: GuiMail[];
+  myMail: GuiMail[];
   tasks: GuiTask[];
   leases: GuiLease[];
   sessions: GuiSession[];
@@ -57,7 +58,7 @@ export type ScopeAction =
 const ALL_RECIPIENTS = 'all';
 const USER_READER = 'user';
 const EMPTY: Snapshots = {
-  projects: [], personas: [], worktrees: [], mail: [], tasks: [], leases: [],
+  projects: [], personas: [], worktrees: [], mail: [], myMail: [], tasks: [], leases: [],
   sessions: [], preMerge: [], audit: [], approvals: [], storage: null,
   agents: [], locks: [], queue: [], pendingWakes: [],
 };
@@ -155,6 +156,10 @@ export function scopedMailQuery(projectId: string, recipient: string, reader = U
   return recipient === ALL_RECIPIENTS
     ? { projectId, personaId: reader }
     : { projectId, recipient, personaId: reader };
+}
+
+export function myMailQuery(projectId: string): MailQuery {
+  return { projectId, recipient: USER_READER, personaId: USER_READER };
 }
 
 export function mailRecipientOptions(personas: GuiPersona[]): string[] {
@@ -255,18 +260,19 @@ export async function loadSnapshots(
     return { ...EMPTY, projects, storage };
   }
   const [
-    projects, personas, worktrees, mail, tasks, leases, sessions, preMerge, audit, approvals,
-    storage, agents, locks, queue, pendingWakes,
+    projects, personas, worktrees, mail, myMail, tasks, leases, sessions, preMerge, audit,
+    approvals, storage, agents, locks, queue, pendingWakes,
   ] = await Promise.all([
     api.projects(), api.personas(projectId), api.worktrees(projectId),
-    api.mail(scopedMailQuery(projectId, recipient, reader)), api.tasks(projectId),
+    api.mail(scopedMailQuery(projectId, recipient, reader)),
+    api.mail(myMailQuery(projectId)), api.tasks(projectId),
     api.leases(projectId), api.sessions(projectId), api.preMerge(projectId),
     api.audit(projectId), api.approvals(projectId), api.storage(),
     api.agents(projectId), api.locks(projectId), api.queue(projectId),
     api.pendingWakes(projectId),
   ]);
   return {
-    projects, personas, worktrees, mail, tasks, leases, sessions, preMerge,
+    projects, personas, worktrees, mail, myMail, tasks, leases, sessions, preMerge,
     audit, approvals, storage, agents, locks, queue, pendingWakes,
   };
 }
@@ -816,6 +822,19 @@ export function AppView({
         onSelectAgent={setSelectedAgentId}
         handlers={agentHandlers}
         busy={busy}
+      />,
+    },
+    {
+      value: 'mail', label: 'My mail', badge: snapshots.myMail.filter((mail) => !mail.read).length,
+      content: <MyMailView
+        mail={snapshots.myMail}
+        api={api}
+        projectId={projectId}
+        busy={busy}
+        onReadChange={(mail, read) => {
+          if (!projectId) return;
+          void run(() => api.mailRead(projectId, mail.id, read, 'user'));
+        }}
       />,
     },
   ];

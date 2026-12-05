@@ -12,7 +12,7 @@ import {
   sessionLogFile, writeMarker, writePersona, type SessionSummary,
 } from '@artinarey/core';
 import {
-  handleGuiRequest, type GuiMail, type GuiPersona, type GuiProject, type GuiWorktree,
+  handleGuiRequest, type GuiMail, type GuiMailBody, type GuiPersona, type GuiProject, type GuiWorktree,
 } from './gui.ts';
 import {
   moveFinalPath, moveIncomingPath, moveJournalPath, movePaths, readMove, resumeMove, startMove,
@@ -87,7 +87,9 @@ function seedRunningSession(s: Fixture, personaId: string, worktreeId: string): 
   return session.id;
 }
 
-function seedMail(s: Fixture, index: number, createdAt: string, recipient = 'dev0'): void {
+function seedMail(
+  s: Fixture, index: number, createdAt: string, recipient = 'dev0', cc: string[] = [],
+): void {
   const id = `mail-${String(index).padStart(4, '0')}`;
   const file = join(s.project.storeDir, 'mail', '2026', '11', `${id}.md`);
   mkdirSync(dirname(file), { recursive: true });
@@ -100,7 +102,7 @@ function seedMail(s: Fixture, index: number, createdAt: string, recipient = 'dev
     to: [recipient],
     to_ids: [],
     to_roles: [],
-    cc: [],
+    cc,
     cc_ids: [],
     cc_roles: [],
     subject: `Subject ${index}`,
@@ -367,6 +369,40 @@ test('gui.mail returns metadata only, newest first, with a bounded limit', async
     (filtered.ok ? filtered.result as GuiMail[] : []).map((mail) => mail.subject),
     ['Subject 500', 'Subject 499'],
   );
+});
+
+test('gui.mailBody returns one body only when the mail is addressed to the user', async (t) => {
+  const s = setupAcceptance(t);
+  seedMail(s, 9, '2026-11-24T12:00:09.000Z', 'user');
+  seedMail(s, 10, '2026-11-24T12:00:10.000Z', 'dev0', ['user']);
+  buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+
+  const own = await handleGuiRequest({
+    id: '1', method: 'gui.mailBody', params: { projectId: s.project.id, mailId: 'mail-0009' },
+  }, ctx(s));
+  assert.equal(own.ok, true);
+  const body = own.ok ? own.result as GuiMailBody : undefined;
+  assert.equal(body?.id, 'mail-0009');
+  assert.equal(body?.body, 'private body');
+  assert.equal(body?.from, 'senior-dev');
+
+  const copied = await handleGuiRequest({
+    id: '4', method: 'gui.mailBody', params: { projectId: s.project.id, mailId: 'mail-0010' },
+  }, ctx(s));
+  assert.equal(copied.ok, true);
+  assert.equal(copied.ok ? (copied.result as GuiMailBody).body : undefined, 'private body');
+
+  const other = await handleGuiRequest({
+    id: '2', method: 'gui.mailBody', params: { projectId: s.project.id, mailId: 'mail-0001' },
+  }, ctx(s));
+  assert.equal(other.ok, false);
+  if (!other.ok) assert.equal(other.error.code, 'FORBIDDEN');
+
+  const missing = await handleGuiRequest({
+    id: '3', method: 'gui.mailBody', params: { projectId: s.project.id, mailId: 'missing' },
+  }, ctx(s));
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.equal(missing.error.code, 'NOT_FOUND');
 });
 
 test('gui.mail rejects missing, unknown and traversal project ids', async (t) => {

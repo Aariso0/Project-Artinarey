@@ -295,20 +295,25 @@ export function roleCardFile(rolesDir: string, role: string): string {
   return join(rolesDir, `${role}.md`);
 }
 
-/** The committed cards sit beside src/ in a checkout and beside daemon.mjs in a bundle. */
-function defaultRoleCardFile(role: string): string | undefined {
+function defaultRolePartFile(name: string): string | undefined {
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   return [
-    join(moduleDir, '..', 'roles', `${role}.md`),
-    join(moduleDir, 'roles', `${role}.md`),
+    join(moduleDir, '..', 'roles', name),
+    join(moduleDir, 'roles', name),
   ].find((file) => existsSync(file));
 }
 
-/** An existing override wins, even when it is empty; only a missing card falls back. */
+function readRolePart(rolesDir: string, name: string, fallback: string): string {
+  const override = join(rolesDir, name);
+  if (existsSync(override)) return readFileSync(override, 'utf8').trim();
+  const committed = defaultRolePartFile(name);
+  return committed ? readFileSync(committed, 'utf8').trim() : fallback;
+}
+
 export function readRoleCard(rolesDir: string, role: string): string {
-  const override = roleCardFile(rolesDir, role);
-  const file = existsSync(override) ? override : defaultRoleCardFile(role);
-  return file ? readFileSync(file, 'utf8').trim() : '';
+  const rolePart = readRolePart(rolesDir, `${role}.md`, `You are the ${role}.`);
+  const common = readRolePart(rolesDir, 'common.md', '');
+  return [rolePart, common].filter((part) => part.length > 0).join('\n\n');
 }
 
 export type FirstPromptInput = {

@@ -864,7 +864,8 @@ test('a user Chat start reuses the supervisor with the todo tool and message in 
 
     const prompt = s.adapter.prompts[0]!.text;
     assert.match(s.adapter.prompts[0]!.id ?? '', /^msg_/, 'OpenCode prompt ids start with msg_');
-    assert.ok(prompt.startsWith('You are Dev 0.\n\n## Persona todo\nCall `todo` to read your note.'));
+    assert.ok(prompt.startsWith('You are Dev 0.\n\n# Shared rules\n'));
+    assert.match(prompt, /## Persona todo\nCall `todo` to read your note\./);
     assert.match(prompt, /## User message\nPlease finish the gate\./);
     assert.match(prompt, /## Task \S+: Chat with dev0/);
     assert.match(prompt, /## Scope \(your lease\)\n- \*\*\/\*/);

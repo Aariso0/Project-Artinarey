@@ -19,8 +19,8 @@ function shortcutEvent(value: string, extra: Partial<KeyLike> = {}) {
   return { event, prevented: () => prevented };
 }
 
-test('Ctrl+Tab and Ctrl+Shift+Tab cycle the five workspace tabs in order', () => {
-  assert.deepEqual([...WORKSPACE_TABS], ['tasks', 'sessions', 'premerge', 'audit', 'agents']);
+test('Ctrl+Tab and Ctrl+Shift+Tab cycle the six workspace tabs in order', () => {
+  assert.deepEqual([...WORKSPACE_TABS], ['tasks', 'sessions', 'premerge', 'audit', 'agents', 'mail']);
   assert.deepEqual(matchShortcut(key('Tab', { ctrlKey: true })), { type: 'nextTab' });
   assert.deepEqual(matchShortcut(key('Tab', { ctrlKey: true, shiftKey: true })), { type: 'previousTab' });
   assert.equal(matchShortcut(key('Tab')), null);
@@ -31,8 +31,9 @@ test('Ctrl+Tab and Ctrl+Shift+Tab cycle the five workspace tabs in order', () =>
   assert.equal(cycleWorkspaceTab('sessions', 1), 'premerge');
   assert.equal(cycleWorkspaceTab('premerge', 1), 'audit');
   assert.equal(cycleWorkspaceTab('audit', 1), 'agents');
-  assert.equal(cycleWorkspaceTab('agents', 1), 'tasks');
-  assert.equal(cycleWorkspaceTab('tasks', -1), 'agents');
+  assert.equal(cycleWorkspaceTab('agents', 1), 'mail');
+  assert.equal(cycleWorkspaceTab('mail', 1), 'tasks');
+  assert.equal(cycleWorkspaceTab('tasks', -1), 'mail');
 });
 
 test('Ctrl+1 through Ctrl+9 map to tab positions and Ctrl+0 is unbound', () => {

@@ -5,7 +5,7 @@ Read this file before searching the rest of `docs/`.
 | Decision | What it answers |
 | --- | --- |
 | [0001-docs-layout](decisions/0001-docs-layout.md) | Where decisions live and how to find them. |
-| [0002-role-card-rules](decisions/0002-role-card-rules.md) | What every agent role card must tell the agent. |
+| [0002-role-card-rules](decisions/0002-role-card-rules.md) | What every agent role card must tell the agent. Superseded by 0022. |
 | [0003-mcp-branch-context](decisions/0003-mcp-branch-context.md) | What branch and focus context MCP exposes about each persona. |
 | [0004-worktree-project-actions](decisions/0004-worktree-project-actions.md) | Which folders each worktree/project remove or delete action touches. |
 | [0005-cli-destructive-confirmation](decisions/0005-cli-destructive-confirmation.md) | Which CLI actions require `--yes` before changing folders. |
@@ -25,3 +25,6 @@ Read this file before searching the rest of `docs/`.
 | [0019-several-personas-per-role](decisions/0019-several-personas-per-role.md) | Why projects may have several personas per role and names are unique. |
 | [0020-gui-mail-read-state](decisions/0020-gui-mail-read-state.md) | Why the GUI mail list carries one read boolean per row. |
 | [0021-stop-and-hard-stop](decisions/0021-stop-and-hard-stop.md) | Why stop is an interrupt and hard stop is for deletion. |
+| [0022-composed-role-cards](decisions/0022-composed-role-cards.md) | How shared rules and role cards compose, and what each role must output. |
+| [0023-my-mail-tab](decisions/0023-my-mail-tab.md) | Why My mail lists metadata but reads one body on demand. |
+| [0024-roster-full-ids](decisions/0024-roster-full-ids.md) | Why the agent roster prints full persona and worktree ids. |

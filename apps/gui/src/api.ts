@@ -1,10 +1,10 @@
 import type {
-  GuiAgent, GuiChatThread, GuiMail, GuiPendingWake, GuiPersona, GuiProject, GuiQueueEntry,
-  GuiReconnectResult, GuiWorktree, GuiWorktreeLock,
+  GuiAgent, GuiChatThread, GuiMail, GuiMailBody, GuiPendingWake, GuiPersona, GuiProject,
+  GuiQueueEntry, GuiReconnectResult, GuiWorktree, GuiWorktreeLock,
 } from '../../../packages/daemon/src/gui.ts';
 export type {
-  GuiAgent, GuiChatThread, GuiMail, GuiPendingWake, GuiPersona, GuiProject, GuiQueueEntry,
-  GuiReconnectResult, GuiWorktree, GuiWorktreeLock,
+  GuiAgent, GuiChatThread, GuiMail, GuiMailBody, GuiPendingWake, GuiPersona, GuiProject,
+  GuiQueueEntry, GuiReconnectResult, GuiWorktree, GuiWorktreeLock,
 } from '../../../packages/daemon/src/gui.ts';
 
 export type GuiProjectSetup = {
@@ -92,6 +92,7 @@ export type GuiApi = {
   personas(projectId: string): Promise<GuiPersona[]>;
   worktrees(projectId: string): Promise<GuiWorktree[]>;
   mail(query: MailQuery): Promise<GuiMail[]>;
+  mailBody(projectId: string, mailId: string): Promise<GuiMailBody>;
   tasks(projectId: string): Promise<GuiTask[]>;
   leases(projectId: string): Promise<GuiLease[]>;
   sessions(projectId: string): Promise<GuiSession[]>;
@@ -211,6 +212,7 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     personas: (projectId) => get<GuiPersona[]>('personas', { projectId }, 'array'),
     worktrees: (projectId) => get<GuiWorktree[]>('worktrees', { projectId }, 'array'),
     mail: (query) => get<GuiMail[]>('mail', { ...query }, 'array'),
+    mailBody: (projectId, mailId) => get<GuiMailBody>('mailBody', { projectId, mailId }),
     tasks: (projectId) => get<GuiTask[]>('tasks', { projectId }, 'array'),
     leases: (projectId) => get<GuiLease[]>('leases', { projectId }, 'array'),
     sessions: (projectId) => get<GuiSession[]>('sessions', { projectId }, 'array'),

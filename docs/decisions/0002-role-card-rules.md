@@ -1,6 +1,6 @@
 # 0002: Role card rules
 
-- Status: accepted
+- Status: superseded by 0022
 - Date: 2026-12-01
 
 ## Context

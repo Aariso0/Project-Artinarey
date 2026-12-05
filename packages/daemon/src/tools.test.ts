@@ -298,6 +298,8 @@ test('check_in reports the claimed persona branch and live focus', async (t) => 
     const text = (response.result as { text: string }).text;
     assert.match(text, /artinarey\/delete-button/);
     assert.match(text, /delete button UI/);
+    assert.ok(text.includes(`- ${dev} dev-a (Dev A)`), 'roster must show the full persona id tools accept');
+    assert.ok(text.includes(`home:${s.ids[0]!}`), 'roster must show the full home worktree id');
   }
 });
 

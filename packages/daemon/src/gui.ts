@@ -4,7 +4,8 @@ import {
   ArtinareyError, branchChangedFiles, buildIndex, changedFiles, chatAwaitingApprovalText,
   CHAT_SENT_TEXT, chatStartedText,
   createPersona, deleteMail, editMail, getAutoApprove, getMasterLock, listGitWorktrees,
-  loadConfig, newId, queryMail, readApprovals, readPersona, readSessions, readTasks, readTodo,
+  loadConfig, newId, queryMail, readApprovals, readMail, readPersona, readSessions, readTasks,
+  readTodo,
   rehomePersona, resolveRepo, saveConfig, sessionLogFile, setAutoApprove, setMailRead,
   writePersona, writeTodo,
   adoptWorktree as coreAdoptWorktree, createWorktree as coreCreateWorktree, planWorktree,
@@ -64,6 +65,16 @@ export type GuiMail = {
   createdAt: string;
   /** Read state for the persona the mail list is filtered by. */
   read: boolean;
+};
+
+export type GuiMailBody = {
+  id: string;
+  from: string;
+  fromId: string;
+  subject: string;
+  kind: string;
+  createdAt: string;
+  body: string;
 };
 
 export type GuiTask = {
@@ -551,6 +562,28 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
             read: seen.has(entry.id),
           }));
         return ok(request.id, rows);
+      }
+      case 'gui.mailBody': {
+        const project = knownProject(ctx, params.projectId);
+        const mailId = str(params.mailId);
+        if (!mailId) throw new ArtinareyError('INVALID_INPUT', 'mailBody needs a mail');
+        const record = readMail(project.storeDir, mailId);
+        const addressedToUser = [
+          ...record.to, ...record.to_ids, ...record.to_roles,
+          ...record.cc, ...record.cc_ids, ...record.cc_roles,
+        ].includes('user');
+        if (!addressedToUser) {
+          throw requestError('FORBIDDEN', 'mail is not addressed to the user');
+        }
+        return ok(request.id, {
+          id: record.id,
+          from: record.from || record.from_id,
+          fromId: record.from_id,
+          subject: record.subject,
+          kind: record.kind,
+          createdAt: record.created_at,
+          body: record.body,
+        } satisfies GuiMailBody);
       }
       case 'gui.tasks': {
         const project = knownProject(ctx, params.projectId);

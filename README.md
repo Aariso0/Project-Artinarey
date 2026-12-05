@@ -147,7 +147,7 @@ A persona is a durable identity with a mailbox, a journal, and a home worktree. 
 | Persona | What they do | What they can't do |
 |---|---|---|
 | **Senior dev** | Splits work, assigns tasks, requests new sessions, chains steps with approval gates. Exactly one per project. | Launch anything itself; the daemon validates every request. It never creates subagents and cannot delete personas. |
-| **Developer** | Builds the task inside its own worktree. | Edit outside its lease. |
+| **Developer** | Builds the task inside its own worktree, commits, pushes, and opens a PR when a host tool is available. | Edit outside its lease or merge. |
 | **Researcher** | Finds libraries and options, mails a recommendation. | Write code. |
 | **Tester** | Runs the app, hunts bugs, mails findings. | Fix code. |
 
@@ -180,7 +180,7 @@ Addressed messages only. No broadcast. Everything is logged. Mail is immutable p
 Choose where records live. The **Move** wizard pauses, copies, verifies checksums, switches, and deletes the old copy only when you say so. It is safe across crashes and offline drives, and storage settings live in the window.
 
 ### The desktop window
-The full window ships Projects, Personas, Worktrees, Mail, Chat, Tasks & leases, Sessions, Approvals, Pre-merge, Audit and Storage/Move. New/adopt worktree, home-worktree edits and blocker dialogs run in the app on a pitch-black UI. The webview holds no daemon token or port: every action goes through `invoke('daemon_call', ...)` in the Tauri shell. See [Running and testing Artinarey](docs/running-and-testing.md) for the daemon and window commands.
+The full window ships Projects, Personas, Worktrees, Mail, My mail, Chat, Tasks & leases, Sessions, Approvals, Pre-merge, Audit and Storage/Move. New/adopt worktree, home-worktree edits and blocker dialogs run in the app on a pitch-black UI. The webview holds no daemon token or port: every action goes through `invoke('daemon_call', ...)` in the Tauri shell. See [Running and testing Artinarey](docs/running-and-testing.md) for the daemon and window commands.
 
 </td>
 </tr>
@@ -288,6 +288,7 @@ node /path/to/Project-Artinarey/packages/cli/bin/artinarey daemon stop
 M7/M8 shipped the whole window. The native shell holds the daemon token; the webview receives only snapshots.
 
 - **Projects, Personas, Worktrees and Mail:** records, roles, bindings, locks and mail threads.
+- **My mail:** the user's own inbox, with the full report in the reading pane.
 - **Chat, Tasks & leases, Sessions, Approvals, Pre-merge and Audit:** talk to personas, check scopes, decide on blocked calls and review what changed.
 - **Storage/Move:** set the data root and relocate a project's records with the pause/copy/verify/switch wizard.
 - **Dialogs:** new and adopt worktree, home-worktree edits and the active-worktree blocker all open inside the app, on a pitch-black UI.
@@ -310,8 +311,8 @@ These shortcuts work in the desktop window. All except reconnect are ignored whi
 | Ctrl+2 | Jump to the Sessions tab. |
 | Ctrl+3 | Jump to the Pre-merge tab. |
 | Ctrl+4 | Jump to the Audit tab. |
-| Ctrl+5 | There is no fifth workspace tab yet, so nothing changes. |
-| Ctrl+6 | There is no sixth workspace tab yet, so nothing changes. |
+| Ctrl+5 | Jump to the Agents tab. |
+| Ctrl+6 | Jump to the My mail tab. |
 | Ctrl+7 | There is no seventh workspace tab yet, so nothing changes. |
 | Ctrl+8 | There is no eighth workspace tab yet, so nothing changes. |
 | Ctrl+9 | There is no ninth workspace tab yet, so nothing changes. |

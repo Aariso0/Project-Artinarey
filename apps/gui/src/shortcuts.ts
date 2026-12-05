@@ -2,7 +2,7 @@
 
 export const CHAT_INPUT_ID = 'chat-message';
 
-export const WORKSPACE_TABS = ['tasks', 'sessions', 'premerge', 'audit', 'agents'] as const;
+export const WORKSPACE_TABS = ['tasks', 'sessions', 'premerge', 'audit', 'agents', 'mail'] as const;
 
 export type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
 
