@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowsLeftRight, CheckCircle, ClockClockwise, FolderOpen, GitBranch, HardDrives,
   ListChecks, Warning,
 } from '@phosphor-icons/react';
 import type {
-  DaemonError, GuiApproval, GuiAudit, GuiChatReply, GuiLease, GuiMoveStatus, GuiPreMerge,
-  GuiProject, GuiSession, GuiStorage, GuiTask, GuiWorktree,
+  DaemonError, GuiAgent, GuiApproval, GuiAudit, GuiChatReply, GuiChatThread, GuiApi, GuiLease,
+  GuiMail, GuiMailBody, GuiMoveStatus, GuiPendingWake, GuiPreMerge, GuiProject, GuiQueueEntry,
+  GuiSession, GuiStorage, GuiTask, GuiWorktree,
 } from './api.ts';
 import {
-  Button, Chip, EmptyState, IconButton, Modal, Select, TextField, Toggle,
+  Button, Chip, EmptyState, IconButton, Modal, Select, Skeleton, TextArea, TextField, Toggle,
 } from './ui.tsx';
+import { useMotionEnabled, useMotionTransition } from './motion.ts';
 import { CHAT_INPUT_ID, isChatSendShortcut, takeChatFocus } from './shortcuts.ts';
 // Shared with the daemon so Chat keeps one reply form; the window declares no
 // package dependency on core, so the helper is imported by path.
@@ -71,13 +74,18 @@ function tone(status: string): 'active' | 'offline' | 'warning' | 'success' | 'n
   return 'neutral';
 }
 
-export function ProjectView({ rows }: { rows: GuiProject[] }) {
+export function ProjectView({ rows, onRemove, onDelete, busy = false }: {
+  rows: GuiProject[];
+  onRemove: (projectId: string) => void;
+  onDelete: (projectId: string) => void;
+  busy?: boolean;
+}) {
   return (
     <Panel id="projects" title="Projects" meta={`${rows.length} total`}>
       {rows.length === 0
         ? <EmptyState title="No projects" message="Register a project to see its store health here." />
         : (
-          <Table headers={['Project', 'Store path', 'Bytes', 'Free bytes', 'Status']}>
+          <Table headers={['Project', 'Store path', 'Bytes', 'Free bytes', 'Status', 'Actions']}>
             {rows.map((project) => (
               <tr key={project.id}>
                 <th scope="row">{project.name}</th>
@@ -85,6 +93,21 @@ export function ProjectView({ rows }: { rows: GuiProject[] }) {
                 <td className="numeric">{project.bytes.toLocaleString('en-US')}</td>
                 <td className="numeric">{project.freeBytes.toLocaleString('en-US')}</td>
                 <td><Chip tone={tone(project.status)}>{project.status}</Chip></td>
+                <td>
+                  <div className="row-actions">
+                    <Button
+                      onClick={() => onRemove(project.id)}
+                      disabled={busy}
+                      ariaLabel={`Remove project ${project.name}`}
+                    >Remove</Button>
+                    <Button
+                      variant="danger"
+                      onClick={() => onDelete(project.id)}
+                      disabled={busy}
+                      ariaLabel={`Delete project ${project.name}`}
+                    >Delete</Button>
+                  </div>
+                </td>
               </tr>
             ))}
           </Table>
@@ -122,13 +145,20 @@ export function PersonaView({ rows, onNew }: {
   );
 }
 
-export function WorktreeView({ rows }: { rows: GuiWorktree[] }) {
+export function WorktreeView({ rows, masterLocks, onMasterLock, onRemove, onDelete, busy = false }: {
+  rows: GuiWorktree[];
+  masterLocks: Record<string, boolean>;
+  onMasterLock: (worktreeId: string, enabled: boolean) => void;
+  onRemove: (worktreeId: string) => void;
+  onDelete: (worktreeId: string) => void;
+  busy?: boolean;
+}) {
   return (
     <Panel id="worktrees" title="Worktrees" meta={`${rows.length} total`}>
       {rows.length === 0
         ? <EmptyState title="No worktrees" message="Create or adopt a worktree to get started." />
         : (
-          <Table headers={['Path', 'Branch', 'Persona', 'Locked', 'Prunable', 'Auto-approve']}>
+          <Table headers={['Path', 'Branch', 'Persona', 'Locked', 'Prunable', 'Auto-approve', 'Master lock', 'Actions']}>
             {rows.map((worktree) => (
               <tr key={worktree.id}>
                 <th scope="row"><code>{worktree.path}</code></th>
@@ -137,11 +167,466 @@ export function WorktreeView({ rows }: { rows: GuiWorktree[] }) {
                 <td>{worktree.locked ? 'locked' : 'unlocked'}</td>
                 <td>{worktree.prunable ? 'prunable' : 'kept'}</td>
                 <td>{worktree.autoApprove ? 'on' : 'off'}</td>
+                <td>
+                  <Toggle
+                    checked={Boolean(masterLocks[worktree.id])}
+                    onChange={(next) => onMasterLock(worktree.id, next)}
+                    label={`Master lock worktree ${worktree.id}`}
+                    disabled={busy}
+                  />
+                </td>
+                <td>
+                  <div className="row-actions">
+                    <Button
+                      onClick={() => onRemove(worktree.id)}
+                      disabled={busy}
+                      ariaLabel={`Remove worktree ${worktree.path}`}
+                    >Remove</Button>
+                    <Button
+                      variant="danger"
+                      onClick={() => onDelete(worktree.id)}
+                      disabled={busy}
+                      ariaLabel={`Delete worktree ${worktree.path}`}
+                    >Delete</Button>
+                  </div>
+                </td>
               </tr>
             ))}
           </Table>
         )}
     </Panel>
+  );
+}
+
+export type AgentHandlers = {
+  stop: (personaId: string) => void;
+  restart: (personaId: string) => void;
+  newSession: (personaId: string) => void;
+  rename: (personaId: string) => void;
+  editTodo: (personaId: string) => void;
+  queueMove: (id: string, toIndex: number) => void;
+  queueJump: (id: string) => void;
+  queueCancel: (id: string) => void;
+  startPendingWake: (personaId: string) => void;
+};
+
+function lockTone(state: string): 'active' | 'offline' | 'warning' | 'neutral' {
+  if (state === 'locked') return 'active';
+  if (state === 'queued') return 'warning';
+  if (state === 'master') return 'offline';
+  return 'neutral';
+}
+
+function projectName(projects: GuiProject[], projectId: string): string {
+  return projects.find((project) => project.id === projectId)?.name ?? projectId;
+}
+
+export function AgentsView({
+  agents, queue, pendingWakes, projects, selectedAgentId, onSelectAgent, handlers, busy = false,
+}: {
+  agents: GuiAgent[];
+  queue: GuiQueueEntry[];
+  pendingWakes: GuiPendingWake[];
+  projects: GuiProject[];
+  selectedAgentId: string;
+  onSelectAgent: (personaId: string) => void;
+  handlers: AgentHandlers;
+  busy?: boolean;
+}) {
+  return (
+    <div className="stack">
+      <Panel id="agents" title="Agents" meta={`${agents.length} agents`}>
+        {agents.length === 0
+          ? <EmptyState title="No agents" message="Agents appear here once the project has personas." />
+          : (
+            <Table headers={['Name', 'Role', 'Project', 'Home worktree', 'Current worktree', 'Session', 'Lock', 'Queue', 'Todo', 'Actions']}>
+              {agents.map((agent) => (
+                <tr key={agent.id}>
+                  <th scope="row">
+                    <label className="row-select">
+                      <input
+                        type="radio"
+                        name="agent-selection"
+                        checked={selectedAgentId === agent.id}
+                        onChange={() => onSelectAgent(agent.id)}
+                        aria-label={`Select agent ${agent.name}`}
+                      />
+                      <span>{agent.name}</span>
+                    </label>
+                  </th>
+                  <td>{agent.role}</td>
+                  <td>{projectName(projects, agent.projectId)}</td>
+                  <td><code>{agent.homeWorktreeId ?? 'unbound'}</code></td>
+                  <td><code>{agent.currentWorktreeId ?? 'none'}</code></td>
+                  <td><Chip tone={agent.running ? 'active' : 'neutral'}>
+                    {agent.running ? 'running' : 'idle'}
+                  </Chip></td>
+                  <td><Chip tone={lockTone(agent.lockState)}>{agent.lockState}</Chip></td>
+                  <td className="numeric">{agent.queuePosition ?? '—'}</td>
+                  <td>{agent.todo || 'no todo'}</td>
+                  <td>
+                    <div className="row-actions">
+                      <Button onClick={() => handlers.stop(agent.id)} disabled={busy} ariaLabel={`Stop agent ${agent.name}`}>Stop</Button>
+                      <Button onClick={() => handlers.restart(agent.id)} disabled={busy} ariaLabel={`Restart agent ${agent.name}`}>Restart</Button>
+                      <Button onClick={() => handlers.newSession(agent.id)} disabled={busy} ariaLabel={`New session for agent ${agent.name}`}>New session</Button>
+                      <Button onClick={() => handlers.rename(agent.id)} disabled={busy} ariaLabel={`Rename agent ${agent.name}`}>Rename</Button>
+                      <Button onClick={() => handlers.editTodo(agent.id)} disabled={busy} ariaLabel={`Edit todo for agent ${agent.name}`}>Edit todo</Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+      </Panel>
+
+      <Panel id="queue" title="Queue" meta={`${queue.length} waiting`}>
+        {queue.length === 0
+          ? <EmptyState title="Nothing queued" message="A persona that waits for a locked worktree appears here." />
+          : (
+            <Table headers={['Position', 'Persona', 'Role', 'Worktree', 'Mail', 'Actions']}>
+              {queue.map((entry) => (
+                <tr key={entry.id}>
+                  <th scope="row" className="numeric">{entry.position}</th>
+                  <td>{entry.personaName}</td>
+                  <td>{entry.role}</td>
+                  <td><code>{entry.worktreeId}</code></td>
+                  <td><code>{entry.mailId}</code></td>
+                  <td>
+                    <div className="row-actions">
+                      <Button
+                        onClick={() => handlers.queueMove(entry.id, entry.position - 2)}
+                        disabled={busy || entry.position <= 1}
+                        ariaLabel={`Move up ${entry.personaName}`}
+                      >Up</Button>
+                      <Button
+                        onClick={() => handlers.queueMove(entry.id, entry.position)}
+                        disabled={busy || entry.position >= queue.length}
+                        ariaLabel={`Move down ${entry.personaName}`}
+                      >Down</Button>
+                      <Button onClick={() => handlers.queueJump(entry.id)} disabled={busy} ariaLabel={`Jump ${entry.personaName}`}>Jump</Button>
+                      <Button
+                        variant="danger"
+                        onClick={() => handlers.queueCancel(entry.id)}
+                        disabled={busy}
+                        ariaLabel={`Cancel ${entry.personaName}`}
+                      >Cancel</Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+      </Panel>
+
+      <Panel id="pending-wakes" title="Pending wakes" meta={`${pendingWakes.length} waiting`}>
+        {pendingWakes.length === 0
+          ? <EmptyState title="No pending wakes" message="Mail that arrives while the worktree is busy waits here until you start it." />
+          : (
+            <Table headers={['Persona', 'Role', 'Worktree', 'Mail', 'Created', 'Actions']}>
+              {pendingWakes.map((wake) => (
+                <tr key={wake.personaId}>
+                  <th scope="row">{wake.name}</th>
+                  <td>{wake.role}</td>
+                  <td><code>{wake.worktreeId ?? 'unbound'}</code></td>
+                  <td><code>{wake.mailId}</code></td>
+                  <td className="numeric">{wake.createdAt}</td>
+                  <td>
+                    <Button
+                      variant="primary"
+                      onClick={() => handlers.startPendingWake(wake.personaId)}
+                      disabled={busy}
+                      ariaLabel={`Start pending wake for ${wake.name}`}
+                    >Start</Button>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+      </Panel>
+    </div>
+  );
+}
+
+export type MailDraft = { mailId: string; subject: string; body: string };
+
+export type MailHandlers = {
+  markRead: (mail: GuiMail, read: boolean) => void;
+  remove: (mail: GuiMail) => void;
+  saveEdit: (draft: MailDraft) => void;
+};
+
+export function MailView({
+  mail, readers, readerId, onReaderChange, selectedMailId, onSelectMail, draft, onDraft,
+  handlers, busy = false,
+}: {
+  mail: GuiMail[];
+  readers: Array<{ value: string; label: string }>;
+  readerId: string;
+  onReaderChange: (readerId: string) => void;
+  selectedMailId: string;
+  onSelectMail: (mailId: string) => void;
+  draft: MailDraft | null;
+  onDraft: (draft: MailDraft | null) => void;
+  handlers: MailHandlers;
+  busy?: boolean;
+}) {
+  return (
+    <Panel id="mail" title="Mail" meta={`${mail.length} messages`}>
+      <div className="mail-controls">
+        <Select
+          id="mail-reader"
+          label="Read as"
+          value={readerId}
+          options={readers}
+          onChange={onReaderChange}
+        />
+      </div>
+      {mail.length === 0
+        ? <EmptyState title="No mail" message="Messages between agents appear here." />
+        : (
+          <ul className="mail-list">
+            {mail.map((item) => (
+              <li key={item.id} className={`mail-row${selectedMailId === item.id ? ' is-selected' : ''}`}>
+                <div className="mail-head">
+                  <label className="row-select">
+                    <input
+                      type="radio"
+                      name="mail-selection"
+                      checked={selectedMailId === item.id}
+                      onChange={() => onSelectMail(item.id)}
+                      aria-label={`Select mail ${item.subject}`}
+                    />
+                    <span className="mail-subject">{item.subject}</span>
+                  </label>
+                  <Chip tone={item.read ? 'neutral' : 'warning'}>{item.read ? 'read' : 'unread'}</Chip>
+                </div>
+                <p className="mail-meta">
+                  from {item.from} · to {item.to.join(', ')} · {item.createdAt}
+                </p>
+                <div className="row-actions">
+                  <Button
+                    onClick={() => handlers.markRead(item, !item.read)}
+                    disabled={busy}
+                    ariaLabel={item.read ? `Mark mail unread ${item.subject}` : `Mark mail read ${item.subject}`}
+                  >{item.read ? 'Mark unread' : 'Mark read'}</Button>
+                  <Button
+                    onClick={() => onDraft({ mailId: item.id, subject: item.subject, body: '' })}
+                    disabled={busy}
+                    ariaLabel={`Edit mail ${item.subject}`}
+                  >Edit</Button>
+                  <Button
+                    variant="danger"
+                    onClick={() => handlers.remove(item)}
+                    disabled={busy}
+                    ariaLabel={`Delete mail ${item.subject}`}
+                  >Delete</Button>
+                </div>
+                {draft && draft.mailId === item.id && (
+                  <div className="mail-edit">
+                    <TextField
+                      id={`mail-subject-${item.id}`}
+                      label="Subject"
+                      value={draft.subject}
+                      onChange={(value) => onDraft({ ...draft, subject: value })}
+                    />
+                    <TextArea
+                      id={`mail-body-${item.id}`}
+                      label="Body"
+                      value={draft.body}
+                      onChange={(value) => onDraft({ ...draft, body: value })}
+                      hint="Leave the body empty to keep the current body."
+                    />
+                    <div className="form-actions">
+                      <Button onClick={() => onDraft(null)} ariaLabel={`Cancel mail edit ${item.subject}`}>Cancel</Button>
+                      <Button
+                        variant="primary"
+                        onClick={() => handlers.saveEdit(draft)}
+                        disabled={busy || !draft.subject.trim()}
+                        ariaLabel={`Save mail edit ${item.subject}`}
+                      >Save edit</Button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+    </Panel>
+  );
+}
+
+export function formatMailTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+export type MyMailReading =
+  | { status: 'empty' }
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; body: GuiMailBody };
+
+export type MyMailViewProps = {
+  mail: GuiMail[];
+  api: GuiApi;
+  projectId: string;
+  busy?: boolean;
+  onReadChange: (mail: GuiMail, read: boolean) => void;
+};
+
+export function MyMailView({
+  mail, api, projectId, busy = false, onReadChange,
+}: MyMailViewProps) {
+  const [selectedId, setSelectedId] = useState('');
+  const [reading, setReading] = useState<MyMailReading>({ status: 'empty' });
+  const [attempt, setAttempt] = useState(0);
+  const selected = mail.find((item) => item.id === selectedId) ?? null;
+  const unread = mail.filter((item) => !item.read).length;
+
+  useEffect(() => {
+    setSelectedId('');
+    setReading({ status: 'empty' });
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!selectedId || !projectId) {
+      setReading({ status: 'empty' });
+      return;
+    }
+    let active = true;
+    setReading({ status: 'loading' });
+    void api.mailBody(projectId, selectedId).then((body) => {
+      if (active) setReading({ status: 'ready', body });
+    }).catch((err: unknown) => {
+      if (active) {
+        setReading({
+          status: 'error',
+          message: err instanceof Error ? err.message : 'This message could not be read.',
+        });
+      }
+    });
+    return () => { active = false; };
+  }, [api, projectId, selectedId, attempt]);
+
+  function open(item: GuiMail): void {
+    if (item.id !== selectedId) setReading({ status: 'loading' });
+    setSelectedId(item.id);
+    if (!item.read) onReadChange(item, true);
+  }
+
+  return (
+    <div className="mailbox">
+      <section className="mailbox-list" aria-label="My mail">
+        <header className="mailbox-head">
+          <div>
+            <h2>My mail</h2>
+            <p>{mail.length === 0 ? 'No messages' : `${mail.length} messages · ${unread} unread`}</p>
+          </div>
+        </header>
+        {mail.length === 0
+          ? <EmptyState title="No mail yet" message="Reports and important mail addressed to you appear here." />
+          : (
+            <ul className="mailbox-rows">
+              {mail.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className={`mailbox-row${selectedId === item.id ? ' is-selected' : ''}${item.read ? '' : ' is-unread'}`}
+                    onClick={() => open(item)}
+                    aria-current={selectedId === item.id ? 'true' : undefined}
+                  >
+                    <span className="mailbox-avatar" aria-hidden="true">
+                      {(item.from.trim()[0] ?? '?').toUpperCase()}
+                    </span>
+                    <span className="mailbox-row-main">
+                      <span className="mailbox-row-top">
+                        <span className="mailbox-from">{item.from}</span>
+                        <time className="mailbox-time" dateTime={item.createdAt}>
+                          {formatMailTime(item.createdAt)}
+                        </time>
+                      </span>
+                      <span className="mailbox-subject">{item.subject}</span>
+                      <span className="mailbox-snippet">
+                        {item.kind} · to {item.to.join(', ')}
+                      </span>
+                    </span>
+                    {!item.read && <span className="mailbox-unread" role="img" aria-label="Unread" />}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+      </section>
+      <MailReadingPane
+        mail={selected}
+        reading={reading}
+        busy={busy}
+        onRetry={() => setAttempt((current) => current + 1)}
+        onMarkUnread={(item) => onReadChange(item, false)}
+      />
+    </div>
+  );
+}
+
+export function MailReadingPane({
+  mail, reading, busy = false, onRetry, onMarkUnread,
+}: {
+  mail: GuiMail | null;
+  reading: MyMailReading;
+  busy?: boolean;
+  onRetry: () => void;
+  onMarkUnread: (mail: GuiMail) => void;
+}) {
+  if (!mail) {
+    return (
+      <section className="mailbox-read" aria-label="Message">
+        <EmptyState title="Select a message" message="Choose a message to read the full report." />
+      </section>
+    );
+  }
+  return (
+    <section
+      className="mailbox-read"
+      aria-label={`Message ${mail.subject}`}
+      aria-live="polite"
+      aria-busy={reading.status === 'loading' || undefined}
+    >
+      <header className="mailbox-read-head">
+        <div>
+          <h2>{mail.subject}</h2>
+          <p className="mailbox-read-meta">
+            <span className="mailbox-from">{mail.from}</span>
+            <span>to {mail.to.join(', ')}</span>
+            <time dateTime={mail.createdAt}>{formatMailTime(mail.createdAt)}</time>
+          </p>
+        </div>
+        <div className="mailbox-read-actions">
+          <Chip>{mail.kind}</Chip>
+          {mail.read && (
+            <Button
+              onClick={() => onMarkUnread(mail)}
+              disabled={busy}
+              ariaLabel={`Mark mail unread ${mail.subject}`}
+            >Mark unread</Button>
+          )}
+        </div>
+      </header>
+      {reading.status === 'loading' && <Skeleton rows={6} />}
+      {reading.status === 'error' && (
+        <EmptyState title="Message unavailable" message={reading.message}>
+          <Button onClick={onRetry}>Try again</Button>
+        </EmptyState>
+      )}
+      {reading.status === 'ready' && (
+        <article className="mailbox-body" aria-label="Message body">{reading.body.body}</article>
+      )}
+      {reading.status === 'empty' && (
+        <EmptyState title="Message not loaded" message="Select this message again to read it." />
+      )}
+    </section>
   );
 }
 
@@ -318,7 +803,70 @@ export function ApprovalsView({ approvals, onDecide, busy = false }: {
   );
 }
 
-export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, onFocusHandled, modalOpen = false }: {
+export type ChatEntry = {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  meta: string;
+};
+
+export function chatEntries(replies: GuiChatReply[], thread: GuiChatThread): ChatEntry[] {
+  const scoped = replies.filter((reply) => !thread.sessionId
+    || reply.sessionId === thread.sessionId
+    || Boolean(reply.approvalId));
+  const real: ChatEntry[] = thread.messages.map((message) => ({
+    id: `message-${message.id}`,
+    role: message.role === 'assistant' ? 'assistant' : 'user',
+    text: message.text,
+    meta: message.role === 'assistant' ? 'assistant' : 'you',
+  }));
+  const notices: ChatEntry[] = scoped.map((reply) => {
+    let meta = 'sent to session';
+    if (reply.approvalId && isChatAwaitingApproval(reply.text, reply.approvalId)) {
+      meta = `awaiting approval ${reply.approvalId}`;
+    } else if (isChatSessionStart(reply.text, reply.sessionId)) {
+      meta = 'started session';
+    }
+    return { id: `notice-${reply.id}`, role: 'system', text: reply.text, meta };
+  });
+  return [...real, ...notices];
+}
+
+function ThinkingIndicator({ visible, transition }: {
+  visible: boolean;
+  transition: ReturnType<typeof useMotionTransition>;
+}) {
+  const enabled = useMotionEnabled();
+  return (
+    <AnimatePresence>
+      {visible && (
+        <motion.div
+          className="chat-thinking"
+          role="status"
+          aria-label="thinking"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -3 }}
+          transition={transition}
+        >
+          <motion.span
+            className="chat-thinking-dot"
+            aria-hidden="true"
+            animate={enabled
+              ? { opacity: [0.35, 1, 0.35], scale: [0.85, 1, 0.85] }
+              : { opacity: 1, scale: 1 }}
+            transition={enabled
+              ? { duration: 1.2, repeat: Infinity, ease: [0.4, 0, 0.2, 1] }
+              : { duration: 0 }}
+          />
+          <span>thinking</span>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, onFocusHandled, modalOpen = false, thread, onNewSession }: {
   replies: GuiChatReply[];
   roles: string[];
   selectedRole: string;
@@ -329,9 +877,13 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
   focusSignal?: number;
   onFocusHandled?: () => void;
   modalOpen?: boolean;
+  thread?: GuiChatThread;
+  onNewSession?: (role: string) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState('');
   const editGeneration = useRef(0);
+  const transition = useMotionTransition('quick');
+  const entries = chatEntries(replies, thread ?? { sessionId: null, thinking: false, messages: [] });
   useEffect(() => {
     takeChatFocus(focusSignal, () => inputRef?.current?.focus(), () => onFocusHandled?.());
   }, [focusSignal, inputRef, onFocusHandled]);
@@ -342,20 +894,17 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
     if (await onSend(message, selectedRole) && editGeneration.current === generation) setDraft('');
   }
   return (
-    <Panel id="chat" title="Chat" meta={replies.length ? `${replies.length} replies` : undefined}>
+    <Panel id="chat" title="Chat" meta={entries.length ? `${entries.length} messages` : undefined}>
       <div className="chat-thread" aria-live="polite">
-        {replies.length === 0
+        {entries.length === 0
           ? <EmptyState title="Start a conversation" message="Messages go to the selected persona's live session, or start a session when none is running." />
-          : replies.map((reply) => (
-            <div className="chat-reply" key={reply.id}>
-              <p>{reply.text}</p>
-              <span className="chat-meta">
-                {reply.approvalId && isChatAwaitingApproval(reply.text, reply.approvalId)
-                  ? 'awaiting approval'
-                  : isChatSessionStart(reply.text, reply.sessionId) ? 'started session' : 'sent to session'}
-              </span>
+          : entries.map((entry) => (
+            <div className={`chat-reply chat-reply-${entry.role}`} key={entry.id}>
+              <p>{entry.text}</p>
+              <span className="chat-meta">{entry.meta}</span>
             </div>
           ))}
+        <ThinkingIndicator visible={Boolean(thread?.thinking)} transition={transition} />
       </div>
       <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <Select
@@ -391,6 +940,14 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
           busy={busy}
           disabled={!draft.trim() || !selectedRole}
         >Send</Button>
+        {onNewSession && (
+          <Button
+            type="button"
+            busy={busy}
+            disabled={!selectedRole}
+            onClick={() => { void onNewSession(selectedRole); }}
+          >New session</Button>
+        )}
       </form>
     </Panel>
   );
@@ -602,6 +1159,64 @@ export function NewPersonaDialog({ open, onOpenChange, onCreate }: {
         hint="Leave empty to use the role as the name."
       />
       {failure && <p role="alert">{failure.message}</p>}
+    </Modal>
+  );
+}
+
+export function RenameAgentDialog({ open, name, onName, onSave, onCancel, busy = false }: {
+  open: boolean;
+  name: string;
+  onName: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => { if (!next) onCancel(); }}
+      title="Rename agent"
+      description="The name is the persona identity that mail addresses."
+      footer={<>
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" disabled={!name.trim() || busy} onClick={onSave}>Rename</Button>
+      </>}
+    >
+      <TextField
+        id="rename-agent-name"
+        label="Name"
+        value={name}
+        onChange={onName}
+        placeholder="developer A"
+      />
+    </Modal>
+  );
+}
+
+const TODO_WARNING = 'The agent reads this todo and can write it back. '
+  + 'The last write wins, so an edit here can be overwritten.';
+
+export function EditTodoDialog({ open, todo, onTodo, onSave, onCancel, busy = false }: {
+  open: boolean;
+  todo: string;
+  onTodo: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => { if (!next) onCancel(); }}
+      title="Edit todo"
+      description="The todo is injected into the agent's next prompt."
+      footer={<>
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" disabled={!todo.trim() || busy} onClick={onSave}>Save todo</Button>
+      </>}
+    >
+      <TextArea id="edit-todo-body" label="Todo" value={todo} onChange={onTodo} rows={8} />
+      <div className="warning-note"><Warning size={18} aria-hidden="true" /><span>{TODO_WARNING}</span></div>
     </Modal>
   );
 }

@@ -19,8 +19,8 @@ function shortcutEvent(value: string, extra: Partial<KeyLike> = {}) {
   return { event, prevented: () => prevented };
 }
 
-test('Ctrl+Tab and Ctrl+Shift+Tab cycle the four workspace tabs in order', () => {
-  assert.deepEqual([...WORKSPACE_TABS], ['tasks', 'sessions', 'premerge', 'audit']);
+test('Ctrl+Tab and Ctrl+Shift+Tab cycle the six workspace tabs in order', () => {
+  assert.deepEqual([...WORKSPACE_TABS], ['tasks', 'sessions', 'premerge', 'audit', 'agents', 'mail']);
   assert.deepEqual(matchShortcut(key('Tab', { ctrlKey: true })), { type: 'nextTab' });
   assert.deepEqual(matchShortcut(key('Tab', { ctrlKey: true, shiftKey: true })), { type: 'previousTab' });
   assert.equal(matchShortcut(key('Tab')), null);
@@ -30,8 +30,10 @@ test('Ctrl+Tab and Ctrl+Shift+Tab cycle the four workspace tabs in order', () =>
   assert.equal(cycleWorkspaceTab('tasks', 1), 'sessions');
   assert.equal(cycleWorkspaceTab('sessions', 1), 'premerge');
   assert.equal(cycleWorkspaceTab('premerge', 1), 'audit');
-  assert.equal(cycleWorkspaceTab('audit', 1), 'tasks');
-  assert.equal(cycleWorkspaceTab('tasks', -1), 'audit');
+  assert.equal(cycleWorkspaceTab('audit', 1), 'agents');
+  assert.equal(cycleWorkspaceTab('agents', 1), 'mail');
+  assert.equal(cycleWorkspaceTab('mail', 1), 'tasks');
+  assert.equal(cycleWorkspaceTab('tasks', -1), 'mail');
 });
 
 test('Ctrl+1 through Ctrl+9 map to tab positions and Ctrl+0 is unbound', () => {
@@ -45,12 +47,25 @@ test('Ctrl+1 through Ctrl+9 map to tab positions and Ctrl+0 is unbound', () => {
   assert.equal(matchShortcut(key('1', { ctrlKey: true, shiftKey: true })), null);
 });
 
-test('Ctrl+K focuses Chat and no Ctrl+N binding is added', () => {
+test('Ctrl+K focuses Chat and Ctrl+N starts a new session', () => {
   assert.deepEqual(matchShortcut(key('K', { ctrlKey: true })), { type: 'focusChat' });
   assert.deepEqual(matchShortcut(key('k', { ctrlKey: true })), { type: 'focusChat' });
   assert.equal(matchShortcut(key('K', { ctrlKey: true, shiftKey: true })), null);
-  assert.equal(matchShortcut(key('N', { ctrlKey: true })), null);
+  assert.deepEqual(matchShortcut(key('N', { ctrlKey: true })), { type: 'newSession' });
+  assert.deepEqual(matchShortcut(key('n', { ctrlKey: true })), { type: 'newSession' });
+  assert.equal(matchShortcut(key('N', { ctrlKey: true, shiftKey: true })), null);
   assert.equal(matchShortcut(key('Enter', { ctrlKey: true })), null, 'Chat send is bound on the input');
+});
+
+test('Ctrl+Shift+U, Ctrl+Shift+E and Ctrl+Shift+Backspace resolve mail actions', () => {
+  assert.deepEqual(matchShortcut(key('U', { ctrlKey: true, shiftKey: true })), { type: 'toggleRead' });
+  assert.deepEqual(matchShortcut(key('u', { ctrlKey: true, shiftKey: true })), { type: 'toggleRead' });
+  assert.deepEqual(matchShortcut(key('E', { ctrlKey: true, shiftKey: true })), { type: 'editMail' });
+  assert.deepEqual(matchShortcut(key('e', { ctrlKey: true, shiftKey: true })), { type: 'editMail' });
+  assert.deepEqual(matchShortcut(key('Backspace', { ctrlKey: true, shiftKey: true })), { type: 'deleteMail' });
+  assert.equal(matchShortcut(key('U', { ctrlKey: true })), null);
+  assert.equal(matchShortcut(key('E', { ctrlKey: true })), null);
+  assert.equal(matchShortcut(key('Backspace', { ctrlKey: true })), null);
 });
 
 test('a dialog blocks every shortcut except Ctrl+Shift+R', () => {
@@ -62,6 +77,9 @@ test('a dialog blocks every shortcut except Ctrl+Shift+R', () => {
     key('K', { ctrlKey: true }),
     key('R', { ctrlKey: true }),
     key('N', { ctrlKey: true }),
+    key('U', { ctrlKey: true, shiftKey: true }),
+    key('E', { ctrlKey: true, shiftKey: true }),
+    key('Backspace', { ctrlKey: true, shiftKey: true }),
   ]) {
     assert.equal(matchShortcut(event, true), null, `${event.key} is ignored with a dialog open`);
   }
@@ -84,15 +102,23 @@ test('the window handler acts once per shortcut and prevents each handled defaul
     selectTab: (index) => calls.push(`tab:${index}`),
     focusChat: () => calls.push('focus'),
     reconnect: () => calls.push('reconnect'),
+    newSession: () => calls.push('newSession'),
+    toggleRead: () => calls.push('toggleRead'),
+    editMail: () => calls.push('editMail'),
+    deleteMail: () => calls.push('deleteMail'),
   }, () => modal);
 
   const presses: Array<[string, Partial<KeyLike>]> = [
     ['Tab', { ctrlKey: true }],
     ['Tab', { ctrlKey: true, shiftKey: true }],
-    ['4', { ctrlKey: true }],
+    ['5', { ctrlKey: true }],
     ['K', { ctrlKey: true }],
-    ['R', { ctrlKey: true, shiftKey: true }],
     ['N', { ctrlKey: true }],
+    ['U', { ctrlKey: true, shiftKey: true }],
+    ['E', { ctrlKey: true, shiftKey: true }],
+    ['Backspace', { ctrlKey: true, shiftKey: true }],
+    ['R', { ctrlKey: true, shiftKey: true }],
+    ['0', { ctrlKey: true }],
     ['Enter', {}],
   ];
   let prevented = 0;
@@ -101,7 +127,7 @@ test('the window handler acts once per shortcut and prevents each handled defaul
     handler(press.event);
     prevented += press.prevented();
   }
-  assert.deepEqual(calls, ['next', 'previous', 'tab:3', 'focus', 'reconnect']);
+  assert.deepEqual(calls, ['next', 'previous', 'tab:4', 'focus', 'newSession', 'toggleRead', 'editMail', 'deleteMail', 'reconnect']);
   assert.equal(prevented, calls.length, 'unbound keys never have their default prevented');
 
   modal = true;
@@ -109,7 +135,7 @@ test('the window handler acts once per shortcut and prevents each handled defaul
   handler(blocked.event);
   const allowed = shortcutEvent('R', { ctrlKey: true, shiftKey: true });
   handler(allowed.event);
-  assert.deepEqual(calls.slice(5), ['reconnect'], 'reconnect still runs while a dialog is open');
+  assert.deepEqual(calls.slice(9), ['reconnect'], 'reconnect still runs while a dialog is open');
   assert.equal(blocked.prevented(), 0);
   assert.equal(allowed.prevented(), 1);
 });
@@ -122,6 +148,10 @@ test('the window handler ignores repeated keydowns', () => {
     selectTab: (index) => calls.push(`tab:${index}`),
     focusChat: () => calls.push('focus'),
     reconnect: () => calls.push('reconnect'),
+    newSession: () => calls.push('newSession'),
+    toggleRead: () => calls.push('toggleRead'),
+    editMail: () => calls.push('editMail'),
+    deleteMail: () => calls.push('deleteMail'),
   }, () => false);
 
   const repeat = shortcutEvent('K', { ctrlKey: true, repeat: true });

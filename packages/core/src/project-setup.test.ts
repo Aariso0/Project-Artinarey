@@ -3,10 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
-import { findMarker } from './identity.ts';
+import test, { type TestContext } from 'node:test';
+import { createPersona, findMarker } from './identity.ts';
 import { newId } from './ids.ts';
-import { cloneProjectInto, registerProjectAt } from './project-setup.ts';
+import {
+  cloneProjectInto, deleteProject, registerProjectAt, unregisterProject,
+} from './project-setup.ts';
 import { openRegistry } from './registry.ts';
 
 function workspace(): { dir: string; env: NodeJS.ProcessEnv } {
@@ -41,6 +43,29 @@ function repository(parent: string, name: string): string {
   git(path, 'add', 'README.md');
   git(path, 'commit', '-q', '-m', 'initial');
   return path;
+}
+
+function registeredProject(t: TestContext, name: string) {
+  const { dir, env } = workspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = repository(dir, name);
+  const setup = registerProjectAt(repo, env);
+  const registry = openRegistry(join(dir, 'config', 'artinarey', 'registry.sqlite'));
+  t.after(() => registry.close());
+  const project = registry.projects.get(setup.projectId)!;
+  const worktreePath = join(dir, `${name}-worktree`);
+  git(repo, 'worktree', 'add', '-q', '-b', 'artinarey/dev', worktreePath);
+  const worktreeId = newId();
+  registry.worktrees.upsert({
+    id: worktreeId, projectId: setup.projectId, path: worktreePath, branch: 'artinarey/dev',
+  });
+  const personaId = createPersona(registry, project.storeDir, setup.projectId, 'dev', 'Dev');
+  registry.bindings.bind(personaId, worktreeId);
+  registry.sessions.append({
+    projectId: setup.projectId, worktreeId, personaId,
+    vendor: 'opencode', startedAt: '2026-12-01T10:00:00Z',
+  });
+  return { dir, repo, setup, registry, storeDir: project.storeDir, worktreePath, worktreeId, personaId };
 }
 
 test('registerProjectAt registers an existing repo and its main worktree once', (t) => {
@@ -140,4 +165,34 @@ test('cloneProjectInto leaves the event loop free while Git clones', async (t) =
     process.env.PATH = originalPath;
   }
   assert.equal(ticked, true, 'a clone must not block unrelated event-loop work');
+});
+
+test('unregisterProject keeps folders and store but clears Artinarey rows', (t) => {
+  const s = registeredProject(t, 'unregister-me');
+  const storeDir = s.storeDir;
+
+  unregisterProject(s.registry, s.setup.projectId);
+
+  assert.equal(existsSync(s.repo), true);
+  assert.equal(existsSync(s.worktreePath), true);
+  assert.equal(existsSync(storeDir), true);
+  assert.deepEqual(s.registry.projects.list(), []);
+  assert.deepEqual(s.registry.worktrees.list(s.setup.projectId), []);
+  assert.deepEqual(s.registry.personas.list(s.setup.projectId), []);
+  assert.deepEqual(s.registry.sessions.list(s.setup.projectId), []);
+});
+
+test('deleteProject removes the repository, its worktrees and the store', (t) => {
+  const s = registeredProject(t, 'delete-me');
+  const storeDir = s.storeDir;
+
+  deleteProject(s.registry, s.setup.projectId);
+
+  assert.equal(existsSync(s.repo), false);
+  assert.equal(existsSync(s.worktreePath), false);
+  assert.equal(existsSync(storeDir), false);
+  assert.deepEqual(s.registry.projects.list(), []);
+  assert.deepEqual(s.registry.worktrees.list(s.setup.projectId), []);
+  assert.deepEqual(s.registry.personas.list(s.setup.projectId), []);
+  assert.deepEqual(s.registry.sessions.list(s.setup.projectId), []);
 });

@@ -8,7 +8,9 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newId } from './ids.ts';
+import { ArtinareyError } from './errors.ts';
 import { openRegistry } from './registry.ts';
+import { writeTodo } from './persona-todo.ts';
 import { readPersona, writePersona } from './persona-store.ts';
 import { adoptWorktree, listGitWorktrees } from './worktree.ts';
 import {
@@ -202,12 +204,40 @@ test('roster reports every persona with state, home worktree, and last task', ()
     state: 'active', vendor: null, last_vendor_session_id: null,
   });
   writeFileSync(join(s.storeDir, 'personas', b, 'status.md'), 'Finished the auth review.');
+  s.registry.worktrees.upsert({
+    id: s.wt1, projectId: s.project.id, path: join(s.root, 'wt1'), branch: 'artinarey/auth',
+  });
+  writeTodo(s.storeDir, a, 'Doing: the auth gate.\nNext: mail the lead.', 'test');
 
   const entries = roster(s.registry, s.storeDir, s.project.id);
   assert.deepEqual(entries.map((e) => e.personaId), [a, b]);
   assert.equal(entries[0]?.homeWorktreeId, s.wt1);
   assert.equal(entries[0]?.state, 'active');
+  assert.equal(entries[0]?.branch, 'artinarey/auth');
+  assert.match(entries[0]?.focus ?? '', /the auth gate/);
   assert.match(entries[1]?.lastTask ?? '', /auth review/);
+  s.registry.close();
+});
+
+test('personas share a role, get unique default names and reject a taken rename', () => {
+  const s = setup();
+  const first = createPersona(s.registry, s.storeDir, s.project.id, 'developer');
+  const second = createPersona(s.registry, s.storeDir, s.project.id, 'developer');
+
+  assert.equal(s.registry.personas.get(first)?.name, 'developer A');
+  assert.equal(s.registry.personas.get(second)?.name, 'developer B');
+  assert.throws(
+    () => createPersona(s.registry, s.storeDir, s.project.id, 'developer', 'developer A'),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
+
+  s.registry.personas.rename(second, 'developer C');
+  assert.equal(s.registry.personas.get(second)?.name, 'developer C');
+  assert.throws(
+    () => s.registry.personas.rename(first, 'developer C'),
+    (err: unknown) => err instanceof ArtinareyError && err.code === 'INVALID_INPUT',
+  );
+  assert.equal(s.registry.personas.get(first)?.name, 'developer A');
   s.registry.close();
 });
 

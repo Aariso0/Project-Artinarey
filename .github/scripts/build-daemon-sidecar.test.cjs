@@ -38,7 +38,7 @@ test('sidecar bundle has a runnable node, daemon entry and loadable SQLite addon
   assert.ok(shim.includes('serveStdio'), 'the MCP shim must ship with the release');
 
   const sourceRoles = path.resolve(__dirname, '..', '..', 'packages', 'core', 'roles');
-  for (const role of ['senior-dev', 'developer', 'researcher', 'tester']) {
+  for (const role of ['senior-dev', 'developer', 'researcher', 'tester', 'common']) {
     const file = `${role}.md`;
     assert.equal(
       fs.readFileSync(path.join(out, 'roles', file), 'utf8'),
@@ -51,7 +51,7 @@ test('sidecar bundle has a runnable node, daemon entry and loadable SQLite addon
   const node = path.join(out, manifest.nodeBinary);
   const daemonFile = path.join(out, manifest.entry);
   const daemonSource = fs.readFileSync(daemonFile, 'utf8');
-  assert.match(daemonSource, /function defaultRoleCardFile\(role\)[\s\S]*?import\.meta\.url/);
+  assert.match(daemonSource, /function defaultRolePartFile\(name\)[\s\S]*?import\.meta\.url/);
   fs.writeFileSync(daemonFile, `${daemonSource}\nexport { readRoleCard as __probeRoleCard };\n`);
   const probe = [
     `const m = await import(${JSON.stringify(pathToFileURL(daemonFile).href)});`,
@@ -68,7 +68,11 @@ test('sidecar bundle has a runnable node, daemon entry and loadable SQLite addon
     },
   });
   assert.equal(resolved.status, 0, resolved.stderr);
-  assert.equal(resolved.stdout, fs.readFileSync(path.join(out, 'roles', 'developer.md'), 'utf8').trim());
+  const composed = [
+    fs.readFileSync(path.join(out, 'roles', 'developer.md'), 'utf8').trim(),
+    fs.readFileSync(path.join(out, 'roles', 'common.md'), 'utf8').trim(),
+  ].join('\n\n');
+  assert.equal(resolved.stdout, composed);
 
   assert.ok(fs.existsSync(node));
   const sqlite = path.join(out, 'node_modules', 'better-sqlite3');

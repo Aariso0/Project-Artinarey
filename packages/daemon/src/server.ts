@@ -51,7 +51,7 @@ function isControl(method: string): boolean {
 
 const SUPERVISOR_METHODS = new Set([
   'approvals', 'approval_status', 'approve', 'auto_approve', 'sessions', 'stop_session',
-  'evaluate_permission',
+  'evaluate_permission', 'session_idle', 'idle_hook',
 ]);
 
 export function isSupervisorMethod(method: string): boolean {
@@ -161,6 +161,28 @@ export async function handleSupervisorRequest(
         const id = str(params.id);
         if (!id) throw new Error('stop_session needs an id');
         return { id: request.id, ok: true, result: { stopped: await supervisor.stopSession(id) } };
+      }
+      case 'session_idle': {
+        const projectId = str(params.projectId);
+        const worktreeId = str(params.worktreeId);
+        const sessionId = str(params.sessionId);
+        if (!projectId || !worktreeId || !sessionId) {
+          throw new Error('session_idle needs projectId, worktreeId and sessionId');
+        }
+        const background = Array.isArray(params.background)
+          ? params.background.filter((value): value is string => typeof value === 'string')
+          : [];
+        return {
+          id: request.id, ok: true,
+          result: {
+            released: await supervisor.sessionIdle(projectId, worktreeId, sessionId, background),
+          },
+        };
+      }
+      case 'idle_hook': {
+        const supported = params.supported === true;
+        supervisor.noteIdleHook(supported);
+        return { id: request.id, ok: true, result: { supported } };
       }
       case 'evaluate_permission': {
         const projectId = str(params.projectId);

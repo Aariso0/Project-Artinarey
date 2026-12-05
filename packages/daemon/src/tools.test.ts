@@ -10,8 +10,8 @@ import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
   buildIndex, createPersona, createTask, findMarker, listGitWorktrees, newId, openRegistry,
-  queryMail, readPersona, readTasks, readTodo, releaseShared, resolveXdgPaths, serializeMail,
-  updateTask, validateMail, withProjectLock, writeMarker, type Registry,
+  queryMail, readPersona, readTasks, readTodo, rehomePersona, releaseShared, resolveXdgPaths,
+  serializeMail, updateTask, validateMail, withProjectLock, writeMarker, writeTodo, type Registry,
 } from '@artinarey/core';
 import { createRpcServer, type RpcResponse, type RpcServer } from './server.ts';
 import {
@@ -101,6 +101,7 @@ function gitWorktreeLocked(repo: string, path: string): boolean {
 function seedMail(s: ReturnType<typeof setup>, mail: {
   id: string;
   from: string;
+  fromId?: string | null;
   to: string[];
   cc?: string[];
   kind: 'task' | 'receipt' | 'note';
@@ -109,15 +110,25 @@ function seedMail(s: ReturnType<typeof setup>, mail: {
   in_reply_to?: string;
   body?: string;
 }): void {
+  const personas = s.registry.personas.list(s.project.id);
+  const resolve = (value: string): string => {
+    if (value === 'user') return 'user';
+    return personas.find((p) => p.id === value || p.name === value || p.role === value)?.id ?? value;
+  };
   const file = join(s.project.storeDir, 'mail', '2026', '11', `${mail.id}.md`);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, serializeMail({
+  const text = serializeMail({
     id: mail.id,
     thread: mail.id,
     in_reply_to: mail.in_reply_to ?? '',
     from: mail.from,
+    from_id: mail.fromId ?? resolve(mail.from),
     to: mail.to,
+    to_ids: mail.to.map(resolve),
+    to_roles: [],
     cc: mail.cc ?? [],
+    cc_ids: (mail.cc ?? []).map(resolve),
+    cc_roles: [],
     subject: mail.subject,
     kind: mail.kind,
     action: mail.action,
@@ -125,7 +136,8 @@ function seedMail(s: ReturnType<typeof setup>, mail: {
     worktree: '',
     body: mail.body ?? 'seeded mail',
     created_at: '2026-11-24T00:00:00Z',
-  }));
+  });
+  writeFileSync(file, mail.fromId === null ? text.replace(/^from_id: .*\n/m, '') : text);
 }
 
 function reindex(s: ReturnType<typeof setup>): void {
@@ -264,6 +276,33 @@ test('tool calls before attach are refused with NO_PROJECT', async (t) => {
   }
 });
 
+test('check_in reports the claimed persona branch and live focus', async (t) => {
+  const s = setup();
+  const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev-a', 'Dev A');
+  const cleanup = track(t, s);
+
+  const started = await serve(s);
+  cleanup.server = started.server;
+  const client = await openClient(started.socketPath);
+  cleanup.clients.push(client);
+  await attach(client, s.worktrees[0]!);
+  await claim(client, dev);
+  s.registry.worktrees.upsert({
+    id: s.ids[0]!, projectId: s.project.id, path: s.worktrees[0]!, branch: 'artinarey/delete-button',
+  });
+  writeTodo(s.project.storeDir, dev, 'Doing: delete button UI.\nNext: add tests.', 'test');
+
+  const response = await client.call('check_in');
+  assert.equal(response.ok, true, JSON.stringify(response));
+  if (response.ok) {
+    const text = (response.result as { text: string }).text;
+    assert.match(text, /artinarey\/delete-button/);
+    assert.match(text, /delete button UI/);
+    assert.ok(text.includes(`- ${dev} dev-a (Dev A)`), 'roster must show the full persona id tools accept');
+    assert.ok(text.includes(`home:${s.ids[0]!}`), 'roster must show the full home worktree id');
+  }
+});
+
 test('attach, claim and send_mail work over RPC; disconnect releases the binding', async (t) => {
   const s = setup();
   const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev-a', 'Dev A');
@@ -298,6 +337,7 @@ test('inbox shows full ids; cc recipients see and read copied mail', async (t) =
   const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev-a', 'Dev A');
   const lead = createPersona(s.registry, s.project.storeDir, s.project.id, 'senior-dev', 'Lead');
   const observer = createPersona(s.registry, s.project.storeDir, s.project.id, 'observer', 'Observer');
+  rehomePersona(s.registry, s.project.storeDir, observer, s.ids[0]!);
   const cleanup = track(t, s);
 
   const started = await serve(s);
@@ -342,7 +382,8 @@ test('inbox shows full ids; cc recipients see and read copied mail', async (t) =
   const ccClient = await openClient(started.socketPath);
   cleanup.clients.push(ccClient);
   await attach(ccClient, ccPath);
-  await claim(ccClient, observer);
+  const moved = await ccClient.call('claim_persona', { persona_id: observer, confirm_move: true });
+  assert.equal(moved.ok, true, JSON.stringify(moved));
   const ccInbox = await ccClient.call('inbox');
   assert.equal(ccInbox.ok, true, JSON.stringify(ccInbox));
   if (ccInbox.ok) assert.match((ccInbox.result as { text: string }).text, /needs review/);
@@ -645,6 +686,10 @@ test('update_todo writes the claiming persona\'s note and validates before it wr
   await attach(client, s.worktrees[0]!);
   await claim(client, dev);
 
+  const empty = await client.call('todo');
+  assert.equal(empty.ok, true, JSON.stringify(empty));
+  if (empty.ok) assert.match((empty.result as { text: string }).text, /No todo note yet\./);
+
   const written = await client.call('update_todo', { body: 'Doing: the gate.\nNext: Chat.' });
   assert.equal(written.ok, true, JSON.stringify(written));
   if (written.ok) {
@@ -652,6 +697,11 @@ test('update_todo writes the claiming persona\'s note and validates before it wr
     assert.match(text, /\nunread: \d+\nnext: \S.*$/);
   }
   assert.equal(readTodo(s.project.storeDir, dev), 'Doing: the gate.\nNext: Chat.');
+  const readBack = await client.call('todo');
+  assert.equal(readBack.ok, true, JSON.stringify(readBack));
+  if (readBack.ok) {
+    assert.match((readBack.result as { text: string }).text, /Doing: the gate\.\nNext: Chat\./);
+  }
   const audit = readFileSync(join(s.project.storeDir, 'events', 'audit.jsonl'), 'utf8');
   assert.match(audit, /"type":"todo_updated"/);
   assert.match(audit, /"from":"dev-a"/);
@@ -910,6 +960,51 @@ test('a failed best-effort reindex never replaces the MAIL_PARTIAL error', async
   }
 });
 
+test('mail tools fall back to legacy sender labels only when the sender ID is missing', async (t) => {
+  const s = setup();
+  const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev', 'Dev');
+  const lead = createPersona(s.registry, s.project.storeDir, s.project.id, 'senior-dev', 'Lead');
+  const cleanup = track(t, s);
+
+  const legacySent = newId();
+  const modernSent = newId();
+  for (const [id, fromId] of [[legacySent, null], [modernSent, lead]] as const) {
+    seedMail(s, { id, from: 'dev', fromId, to: ['user'], kind: 'note', subject: 'sent', action: 'read' });
+  }
+  const task = newId();
+  seedMail(s, {
+    id: task, from: 'Lead', fromId: null, to: ['dev'], kind: 'task', subject: 'legacy task', action: 'review',
+  });
+  seedMail(s, {
+    id: newId(), from: 'Dev', fromId: lead, to: ['user'], kind: 'receipt', in_reply_to: task,
+    subject: 'receipt with a matching label but different ID', action: 'done',
+  });
+  const legacyTaskWithReceipt = newId();
+  seedMail(s, {
+    id: legacyTaskWithReceipt, from: 'Lead', fromId: null, to: ['dev'], kind: 'task', subject: 'done', action: 'review',
+  });
+  seedMail(s, {
+    id: newId(), from: 'dev', fromId: null, to: ['Lead'], kind: 'receipt', in_reply_to: legacyTaskWithReceipt,
+    subject: 'legacy receipt', action: 'done',
+  });
+  reindex(s);
+
+  const started = await serve(s);
+  cleanup.server = started.server;
+  const client = await openClient(started.socketPath);
+  cleanup.clients.push(client);
+  await attach(client, s.worktrees[0]!);
+  await claim(client, dev);
+  assert.equal((await client.call('read_mail', { id: legacySent })).ok, true);
+  assert.equal((await client.call('read_mail', { id: modernSent })).ok, false);
+  assert.equal((await client.call('mark_done', { id: task, note: 'Done.' })).ok, true);
+  assert.equal((await client.call('mark_done', { id: legacyTaskWithReceipt, note: 'Done.' })).ok, true);
+  const receipts = receiptTexts(s);
+  assert.equal(receipts.length, 3);
+  assert.ok(receipts.some((text) => text.includes(`in_reply_to: ${task}\n`)
+    && text.includes(`to_ids: [${lead}]\n`)));
+});
+
 test('receiptExists matches exact frontmatter fields, not substrings or body text', async (t) => {
   const s = setup();
   const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev', 'Dev');
@@ -941,6 +1036,7 @@ test('receiptExists matches exact frontmatter fields, not substrings or body tex
   cleanup.clients.push(client);
   await attach(client, s.worktrees[0]!);
   await claim(client, dev);
+  rehomePersona(s.registry, s.project.storeDir, devA, s.ids[0]!);
   const done = await client.call('mark_done', { id: mailId, note: 'Done for real.' });
   assert.equal(done.ok, true, JSON.stringify(done));
 
@@ -1099,9 +1195,18 @@ test('mark_done completes when the original sender is unknown and validation sta
   const checked = validateMail({
     from: 'dev', to: ['ghost'], cc: ['senior-dev'], subject: 'receipt',
     kind: 'receipt', action: 'done', body: 'strict validation',
-  }, { knownPersonas: ['dev', 'senior-dev', 'user'], role: 'dev', sharedTasks: [] });
-  assert.equal(checked.ok, false, 'core validation must still reject unknown recipients');
-  if (!checked.ok) assert.match(checked.reason, /unknown recipient: ghost/);
+  }, {
+    personas: [
+      { id: 'p-dev', name: 'dev', role: 'dev', homeWorktreeId: 'wt-1' },
+      { id: 'p-senior', name: 'senior-dev', role: 'senior-dev', homeWorktreeId: 'main' },
+    ],
+    sender: { id: 'p-dev', name: 'dev', role: 'dev', homeWorktreeId: 'wt-1' },
+  });
+  assert.equal(checked.ok, true, 'an unknown recipient is accepted as pending user creation');
+  if (checked.ok) {
+    assert.deepEqual(checked.value.to, ['ghost']);
+    assert.deepEqual(checked.value.to_ids, []);
+  }
 });
 
 test('a failed new-role claim leaves no orphan persona behind', async (t) => {

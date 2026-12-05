@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, parse, resolve, sep } from 'node:path';
 import { loadConfig } from './config.ts';
 import { ArtinareyError } from './errors.ts';
 import { newId } from './ids.ts';
 import { projectStore, resolveXdgPaths } from './paths.ts';
-import { openRegistry } from './registry.ts';
-import { findMarker, writeMarker } from './identity.ts';
+import { openRegistry, type Project, type Registry } from './registry.ts';
+import { auditProjectRemoval, findMarker, writeMarker } from './identity.ts';
 import { installHooks } from './hooks.ts';
 import { ensureExcludeBlock, globalIgnoreCoverage, listGitWorktrees, resolveRepo } from './worktree.ts';
 
@@ -75,6 +76,79 @@ export function registerProjectAt(
   } finally {
     registry.close();
   }
+}
+
+export type ProjectRemovalResult = {
+  removed: true;
+  auditWritten: boolean;
+  auditError?: string;
+};
+
+function forgetProject(registry: Registry, projectId: string): void {
+  const personas = registry.personas.list(projectId);
+  for (const persona of personas) registry.bindings.release(persona.id);
+  registry.sessions.deleteForProject(projectId);
+  for (const persona of personas) registry.personas.delete(persona.id);
+  for (const worktree of registry.worktrees.list(projectId)) registry.worktrees.delete(worktree.id);
+  registry.moves.deleteForProject(projectId);
+  registry.projects.delete(projectId);
+}
+
+function writeProjectAudit(
+  project: Project, kind: 'unregistered' | 'deleted',
+): Pick<ProjectRemovalResult, 'auditWritten' | 'auditError'> {
+  try {
+    auditProjectRemoval(project.storeDir, project.id, kind);
+    return { auditWritten: true };
+  } catch (err) {
+    return {
+      auditWritten: false,
+      auditError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function assertDeletablePath(path: string, label: string): string {
+  const target = resolve(path);
+  if (target === parse(target).root || target === homedir()) {
+    throw new ArtinareyError('INVALID_INPUT', `refusing to delete ${label}: ${target}`);
+  }
+  return target;
+}
+
+export function unregisterProject(registry: Registry, projectId: string): ProjectRemovalResult {
+  const project = registry.projects.get(projectId);
+  if (!project) throw new ArtinareyError('NOT_FOUND', `unknown project: ${projectId}`);
+  const audit = writeProjectAudit(project, 'unregistered');
+  forgetProject(registry, projectId);
+  return { removed: true, ...audit };
+}
+
+export function deleteProject(registry: Registry, projectId: string): ProjectRemovalResult {
+  const project = registry.projects.get(projectId);
+  if (!project) throw new ArtinareyError('NOT_FOUND', `unknown project: ${projectId}`);
+  const root = assertDeletablePath(dirname(project.repoCommonDir), 'repository');
+  let commonDir: string;
+  try {
+    commonDir = resolveRepo(root).commonDir;
+  } catch {
+    throw new ArtinareyError('INVALID_INPUT', `repository root is not a git repository: ${root}`);
+  }
+  if (commonDir !== resolve(project.repoCommonDir)) {
+    throw new ArtinareyError('INVALID_INPUT', 'repository root does not match the registered project');
+  }
+  const store = assertDeletablePath(project.storeDir, 'store');
+  const audit = writeProjectAudit(project, 'deleted');
+  const worktrees = [...new Set(registry.worktrees.list(projectId).map((row) => resolve(row.path)))];
+  for (const path of worktrees) {
+    if (path === root || path.startsWith(root + sep)) continue;
+    assertDeletablePath(path, 'worktree');
+    rmSync(path, { recursive: true, force: true });
+  }
+  rmSync(root, { recursive: true, force: true });
+  rmSync(store, { recursive: true, force: true });
+  forgetProject(registry, projectId);
+  return { removed: true, ...audit };
 }
 
 function withoutCredentials(value: string): string {

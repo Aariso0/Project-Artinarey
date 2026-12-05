@@ -166,6 +166,17 @@ export function setAutoApprove(registry: Registry, worktreeId: string, enabled: 
   registry.settings.set(autoApproveKey(worktreeId), enabled ? 'on' : 'off');
 }
 
+const MASTER_LOCK_PREFIX = 'master_lock:';
+
+/** The master lock gates newcomers; it never interrupts the current holder. */
+export function getMasterLock(registry: Registry, worktreeId: string): boolean {
+  return registry.settings.get(`${MASTER_LOCK_PREFIX}${worktreeId}`) === 'on';
+}
+
+export function setMasterLock(registry: Registry, worktreeId: string, enabled: boolean): void {
+  registry.settings.set(`${MASTER_LOCK_PREFIX}${worktreeId}`, enabled ? 'on' : 'off');
+}
+
 export type ServeState = {
   pid: number;
   port: number;
@@ -235,6 +246,15 @@ export function endSession(
   atomicWrite(file, `${sessions.map((s) => JSON.stringify(s)).join('\n')}\n`);
 }
 
+/** Give a running session the lease task that belongs to its current work. */
+export function attachSessionTask(file: string, sessionId: string, taskId: string | undefined): void {
+  const sessions = readSessions(file);
+  const index = sessions.findIndex((s) => s.id === sessionId);
+  if (index < 0) return;
+  sessions[index] = { ...sessions[index]!, chatTaskId: taskId };
+  atomicWrite(file, `${sessions.map((s) => JSON.stringify(s)).join('\n')}\n`);
+}
+
 /** No pidfd in Node 26: a live pid plus a open socket is the settled fallback. */
 export function isProcessAlive(pid: number | undefined | null): boolean {
   if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
@@ -275,37 +295,41 @@ export function roleCardFile(rolesDir: string, role: string): string {
   return join(rolesDir, `${role}.md`);
 }
 
-/** The committed cards sit beside src/ in a checkout and beside daemon.mjs in a bundle. */
-function defaultRoleCardFile(role: string): string | undefined {
+function defaultRolePartFile(name: string): string | undefined {
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   return [
-    join(moduleDir, '..', 'roles', `${role}.md`),
-    join(moduleDir, 'roles', `${role}.md`),
+    join(moduleDir, '..', 'roles', name),
+    join(moduleDir, 'roles', name),
   ].find((file) => existsSync(file));
 }
 
-/** An existing override wins, even when it is empty; only a missing card falls back. */
+function readRolePart(rolesDir: string, name: string, fallback: string): string {
+  const override = join(rolesDir, name);
+  if (existsSync(override)) return readFileSync(override, 'utf8').trim();
+  const committed = defaultRolePartFile(name);
+  return committed ? readFileSync(committed, 'utf8').trim() : fallback;
+}
+
 export function readRoleCard(rolesDir: string, role: string): string {
-  const override = roleCardFile(rolesDir, role);
-  const file = existsSync(override) ? override : defaultRoleCardFile(role);
-  return file ? readFileSync(file, 'utf8').trim() : '';
+  const rolePart = readRolePart(rolesDir, `${role}.md`, `You are the ${role}.`);
+  const common = readRolePart(rolesDir, 'common.md', '');
+  return [rolePart, common].filter((part) => part.length > 0).join('\n\n');
 }
 
 export type FirstPromptInput = {
   role: string;
   roleCard: string;
-  todo: string;
   handoff: string;
   task: { id: string; title: string; scope: string[]; body: string };
   /** A user's Chat message, delivered with the first prompt of a new session. */
   message?: string;
 };
 
-/** New sessions get the role card, live todo and lease, not old context. */
+/** New sessions get the role card, how to read the live todo and the lease, not old context. */
 export function buildFirstPrompt(input: FirstPromptInput): string {
   const sections = [
     input.roleCard || `You are the ${input.role}.`,
-    `## Persona todo\n${input.todo || 'No note yet. Record what you are doing, what is done and what is planned next; check new mail before major tasks.'}`,
+    '## Persona todo\nCall `todo` to read your note. It holds what you are doing, what is done and what you plan next; check new mail before major tasks.',
     input.message ? `## User message\n${input.message}` : '',
     input.handoff ? `## Handoff from the previous persona\n${input.handoff}` : '',
     `## Task ${input.task.id}: ${input.task.title}\n${input.task.body}`,

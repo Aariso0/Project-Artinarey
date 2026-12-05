@@ -1,20 +1,25 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
-  ArtinareyError, branchChangedFiles, changedFiles, chatAwaitingApprovalText,
+  ArtinareyError, branchChangedFiles, buildIndex, changedFiles, chatAwaitingApprovalText,
   CHAT_SENT_TEXT, chatStartedText,
-  createPersona, getAutoApprove, listGitWorktrees, loadConfig, newId, queryMail, readApprovals,
-  readSessions, readTasks,
-  rehomePersona, resolveRepo, saveConfig, sessionLogFile, setAutoApprove,
+  createPersona, deleteMail, editMail, getAutoApprove, getMasterLock, listGitWorktrees,
+  loadConfig, newId, queryMail, readApprovals, readMail, readPersona, readSessions, readTasks,
+  readTodo,
+  rehomePersona, resolveRepo, saveConfig, sessionLogFile, setAutoApprove, setMailRead,
+  writePersona, writeTodo,
   adoptWorktree as coreAdoptWorktree, createWorktree as coreCreateWorktree, planWorktree,
-  cloneProjectInto, registerProjectAt, uncoveredFiles, type Project, type Registry,
+  cloneProjectInto, deleteProject, detachWorktreePersonas, registerProjectAt, removeWorktree,
+  unregisterProject, unregisterWorktree, uncoveredFiles, type Project, type Registry,
   type SessionSummary, type XdgPaths,
 } from '@artinarey/core';
 import {
   deleteOldStore, preflightMove, readMove, startMove, undoMove,
 } from './move.ts';
 import { releaseBundle, reconnectOpencode, type AutoConnectResult } from './opencode-autoconnect.ts';
+import { readIds } from './mail-state.ts';
 import type { RpcRequest, RpcResponse } from './server.ts';
+import type { OpencodeMessage } from './opencode.ts';
 import type { SessionSupervisor } from './sessions.ts';
 import type { RpcContext } from './tools.ts';
 
@@ -50,11 +55,26 @@ export type GuiMail = {
   id: string;
   thread: string;
   from: string;
+  fromId: string;
   to: string[];
+  toIds: string[];
   cc: string[];
+  ccIds: string[];
   subject: string;
   kind: string;
   createdAt: string;
+  /** Read state for the persona the mail list is filtered by. */
+  read: boolean;
+};
+
+export type GuiMailBody = {
+  id: string;
+  from: string;
+  fromId: string;
+  subject: string;
+  kind: string;
+  createdAt: string;
+  body: string;
 };
 
 export type GuiTask = {
@@ -117,6 +137,62 @@ export type GuiChatReply = {
   approvalId?: string;
 };
 
+export type GuiChatMessage = {
+  id: string;
+  role: string;
+  text: string;
+  time: number | null;
+};
+
+export type GuiChatThread = {
+  sessionId: string | null;
+  thinking: boolean;
+  messages: GuiChatMessage[];
+};
+
+export type GuiWorktreeLock = {
+  worktreeId: string;
+  holder: string | null;
+  state: 'free' | 'locked' | 'queued' | 'master';
+  queued: number;
+  master: boolean;
+};
+
+export type GuiQueueEntry = {
+  id: string;
+  projectId: string;
+  worktreeId: string;
+  personaId: string;
+  personaName: string;
+  role: string;
+  mailId: string;
+  createdAt: string;
+  position: number;
+};
+
+export type GuiPendingWake = {
+  personaId: string;
+  name: string;
+  role: string;
+  worktreeId: string | null;
+  mailId: string;
+  createdAt: string;
+};
+
+export type GuiAgent = {
+  id: string;
+  name: string;
+  role: string;
+  projectId: string;
+  homeWorktreeId: string | null;
+  currentWorktreeId: string | null;
+  running: boolean;
+  sessionId: string | null;
+  lockState: 'free' | 'locked' | 'queued' | 'master';
+  queuePosition: number | null;
+  todo: string;
+};
+
 /** A skipped connection is a normal reply, not an RPC error. */
 export type GuiReconnectResult = AutoConnectResult;
 
@@ -153,6 +229,21 @@ function bool(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
+function chatMessageRows(messages: OpencodeMessage[]): GuiChatMessage[] {
+  return messages.flatMap((message) => {
+    if (message.role !== 'user' && message.role !== 'assistant') return [];
+    const text = (message.parts ?? [])
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text ?? '')
+      .join('')
+      .trim();
+    if (!text) return [];
+    return [{
+      id: message.id, role: message.role, text, time: message.time?.created ?? null,
+    }];
+  });
+}
+
 function paramsOf(request: RpcRequest): Record<string, unknown> {
   return request.params && typeof request.params === 'object' && !Array.isArray(request.params)
     ? request.params as Record<string, unknown> : {};
@@ -171,15 +262,12 @@ function knownProject(ctx: RpcContext, projectId: unknown): Project {
   return ctx.registry.projects.get(projectId)!;
 }
 
-/** Shared by the window and the CLI: one role, and one senior dev, per project. */
+/** Shared by the window and the CLI: one senior dev, and unique names, per project. */
 export function validateNewPersonaRole(registry: Registry, projectId: string, role: string): void {
   if (!role) throw new ArtinareyError('INVALID_INPUT', 'persona creation needs a role');
   const roles = registry.personas.list(projectId).map((persona) => persona.role);
   if (role === 'senior-dev' && roles.includes('senior-dev')) {
     throw new ArtinareyError('INVALID_INPUT', 'one senior-dev persona is allowed per project');
-  }
-  if (roles.includes(role)) {
-    throw new ArtinareyError('INVALID_INPUT', `role ${role} already exists in this project`);
   }
 }
 
@@ -259,6 +347,16 @@ function sessionsOf(
 ): SessionSummary[] {
   return supervisor?.sessions(projectId)
     ?? readSessions(sessionLogFile(ctx.paths.cacheRoot, projectId));
+}
+
+async function stopRunningSessions(
+  ctx: RpcContext, projectId: string, worktreeId?: string,
+): Promise<void> {
+  if (!ctx.supervisor) return;
+  const sessions = sessionsOf(ctx.supervisor, ctx, projectId)
+    .filter((session) => session.status === 'running'
+      && (!worktreeId || session.worktreeId === worktreeId));
+  for (const session of sessions) await ctx.supervisor.hardStopSession(session.id);
 }
 
 function limitOf(value: unknown): number {
@@ -444,6 +542,8 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         if (recipient) query.recipient = recipient;
         if (thread) query.thread = thread;
         const mail = queryMail(join(ctx.paths.cacheRoot, project.id, 'index.sqlite'), query);
+        const reader = str(params.personaId) ?? 'user';
+        const seen = readIds(project.storeDir, { id: reader, name: reader, role: reader });
         const rows: GuiMail[] = mail
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
           .slice(0, limitOf(params.limit))
@@ -451,13 +551,39 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
             id: entry.id,
             thread: entry.thread,
             from: entry.from,
+            fromId: entry.fromId,
             to: [...entry.to],
+            toIds: [...entry.toIds],
             cc: [...entry.cc],
+            ccIds: [...entry.ccIds],
             subject: entry.subject,
             kind: entry.kind,
             createdAt: entry.createdAt,
+            read: seen.has(entry.id),
           }));
         return ok(request.id, rows);
+      }
+      case 'gui.mailBody': {
+        const project = knownProject(ctx, params.projectId);
+        const mailId = str(params.mailId);
+        if (!mailId) throw new ArtinareyError('INVALID_INPUT', 'mailBody needs a mail');
+        const record = readMail(project.storeDir, mailId);
+        const addressedToUser = [
+          ...record.to, ...record.to_ids, ...record.to_roles,
+          ...record.cc, ...record.cc_ids, ...record.cc_roles,
+        ].includes('user');
+        if (!addressedToUser) {
+          throw requestError('FORBIDDEN', 'mail is not addressed to the user');
+        }
+        return ok(request.id, {
+          id: record.id,
+          from: record.from || record.from_id,
+          fromId: record.from_id,
+          subject: record.subject,
+          kind: record.kind,
+          createdAt: record.created_at,
+          body: record.body,
+        } satisfies GuiMailBody);
       }
       case 'gui.tasks': {
         const project = knownProject(ctx, params.projectId);
@@ -580,6 +706,66 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const worktree = coreAdoptWorktree(ctx.registry, project.storeDir, project.id, path);
         return ok(request.id, { id: worktree.id, path: worktree.path });
       }
+      case 'gui.removeWorktree': {
+        const project = knownProject(ctx, params.projectId);
+        const worktreeId = str(params.worktreeId);
+        if (!worktreeId) throw new ArtinareyError('INVALID_INPUT', 'removeWorktree needs a worktree');
+        const bound = ctx.registry.bindings.forWorktree(worktreeId);
+        const homed = ctx.registry.personas.list(project.id)
+          .filter((p) => readPersona(project.storeDir, p.id).home_worktree_id === worktreeId)
+          .map((p) => p.id);
+        await stopRunningSessions(ctx, project.id, worktreeId);
+        detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
+        try {
+          return ok(request.id, unregisterWorktree(ctx.registry, project.id, worktreeId));
+        } catch (err) {
+          for (const personaId of homed) {
+            try {
+              const state = readPersona(project.storeDir, personaId);
+              writePersona(project.storeDir, personaId, { ...state, home_worktree_id: worktreeId });
+            } catch { /* best effort */ }
+          }
+          if (bound && !ctx.registry.bindings.forWorktree(worktreeId)) {
+            try { ctx.registry.bindings.bind(bound.id, worktreeId); } catch { /* best effort */ }
+          }
+          throw err;
+        }
+      }
+      case 'gui.deleteWorktree': {
+        const project = knownProject(ctx, params.projectId);
+        const worktreeId = str(params.worktreeId);
+        if (!worktreeId) throw new ArtinareyError('INVALID_INPUT', 'deleteWorktree needs a worktree');
+        const bound = ctx.registry.bindings.forWorktree(worktreeId);
+        const homed = ctx.registry.personas.list(project.id)
+          .filter((p) => readPersona(project.storeDir, p.id).home_worktree_id === worktreeId)
+          .map((p) => p.id);
+        await stopRunningSessions(ctx, project.id, worktreeId);
+        detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
+        try {
+          return ok(request.id, removeWorktree(ctx.registry, project.id, worktreeId));
+        } catch (err) {
+          for (const personaId of homed) {
+            try {
+              const state = readPersona(project.storeDir, personaId);
+              writePersona(project.storeDir, personaId, { ...state, home_worktree_id: worktreeId });
+            } catch { /* best effort */ }
+          }
+          if (bound && !ctx.registry.bindings.forWorktree(worktreeId)) {
+            try { ctx.registry.bindings.bind(bound.id, worktreeId); } catch { /* best effort */ }
+          }
+          throw err;
+        }
+      }
+      case 'gui.removeProject': {
+        const project = knownProject(ctx, params.projectId);
+        await stopRunningSessions(ctx, project.id);
+        return ok(request.id, unregisterProject(ctx.registry, project.id));
+      }
+      case 'gui.deleteProject': {
+        const project = knownProject(ctx, params.projectId);
+        await stopRunningSessions(ctx, project.id);
+        return ok(request.id, deleteProject(ctx.registry, project.id));
+      }
       case 'gui.setHomeWorktree': {
         const project = knownProject(ctx, params.projectId);
         const personaId = str(params.personaId);
@@ -595,9 +781,228 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const project = knownProject(ctx, params.projectId);
         const role = str(params.role)?.trim();
         validateNewPersonaRole(ctx.registry, project.id, role ?? '');
-        const name = str(params.name)?.trim() || role!;
+        const name = str(params.name)?.trim();
         const id = createPersona(ctx.registry, project.storeDir, project.id, role!, name);
         return ok(request.id, { id });
+      }
+      case 'gui.renamePersona': {
+        const project = knownProject(ctx, params.projectId);
+        const personaId = str(params.personaId);
+        const name = str(params.name)?.trim();
+        if (!personaId || !name) {
+          throw new ArtinareyError('INVALID_INPUT', 'renamePersona needs a persona and a name');
+        }
+        const persona = ctx.registry.personas.get(personaId);
+        if (!persona || persona.projectId !== project.id) {
+          throw new ArtinareyError('NOT_FOUND', `unknown persona: ${personaId}`);
+        }
+        ctx.registry.personas.rename(personaId, name);
+        const state = readPersona(project.storeDir, personaId);
+        writePersona(project.storeDir, personaId, { ...state, name });
+        return ok(request.id, { id: personaId, name });
+      }
+      case 'gui.editTodo': {
+        const project = knownProject(ctx, params.projectId);
+        const personaId = str(params.personaId);
+        const body = str(params.body);
+        if (!personaId || !body) {
+          throw new ArtinareyError('INVALID_INPUT', 'editTodo needs a persona and a body');
+        }
+        const persona = ctx.registry.personas.get(personaId);
+        if (!persona || persona.projectId !== project.id) {
+          throw new ArtinareyError('NOT_FOUND', `unknown persona: ${personaId}`);
+        }
+        writeTodo(project.storeDir, personaId, body, 'user');
+        return ok(request.id, { id: personaId });
+      }
+      case 'gui.agents': {
+        const project = knownProject(ctx, params.projectId);
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        const locks = ctx.supervisor.locks(project.id);
+        const queue = ctx.supervisor.queue(project.id);
+        const sessions = sessionsOf(ctx.supervisor, ctx, project.id);
+        const rows: GuiAgent[] = ctx.registry.personas.list(project.id).map((persona) => {
+          const running = sessions.find((session) => session.personaId === persona.id
+            && session.status === 'running');
+          const home = readPersona(project.storeDir, persona.id).home_worktree_id;
+          const lock = locks.find((row) => row.worktreeId === (running?.worktreeId ?? home));
+          const position = queue.findIndex((entry) => entry.personaId === persona.id);
+          return {
+            id: persona.id,
+            name: persona.name,
+            role: persona.role,
+            projectId: project.id,
+            homeWorktreeId: home,
+            currentWorktreeId: running?.worktreeId ?? null,
+            running: Boolean(running),
+            sessionId: running?.id ?? null,
+            lockState: lock?.state ?? 'free',
+            queuePosition: position >= 0 ? position + 1 : null,
+            todo: readTodo(project.storeDir, persona.id),
+          };
+        });
+        return ok(request.id, rows);
+      }
+      case 'gui.locks': {
+        const project = knownProject(ctx, params.projectId);
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        const queue = ctx.supervisor.queue(project.id);
+        const rows: GuiWorktreeLock[] = ctx.supervisor.locks(project.id).map((lock) => ({
+          worktreeId: lock.worktreeId,
+          holder: lock.holder,
+          state: lock.state,
+          queued: queue.filter((entry) => entry.worktreeId === lock.worktreeId).length,
+          master: getMasterLock(ctx.registry, lock.worktreeId),
+        }));
+        return ok(request.id, rows);
+      }
+      case 'gui.masterLock': {
+        const project = knownProject(ctx, params.projectId);
+        const worktreeId = str(params.worktreeId);
+        const enabled = bool(params.enabled);
+        if (!worktreeId || enabled === undefined) {
+          throw new ArtinareyError('INVALID_INPUT', 'masterLock needs a worktree and a boolean');
+        }
+        const found = ctx.registry.worktrees.list(project.id)
+          .some((worktree) => worktree.id === worktreeId);
+        if (!found) throw new ArtinareyError('NOT_FOUND', `unknown worktree: ${worktreeId}`);
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        ctx.supervisor.setMasterLocked(worktreeId, enabled);
+        return ok(request.id, { worktreeId, enabled });
+      }
+      case 'gui.queue': {
+        const project = knownProject(ctx, params.projectId);
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        const rows: GuiQueueEntry[] = ctx.supervisor.queue(project.id).map((entry, index) => {
+          const persona = ctx.registry.personas.get(entry.personaId);
+          return {
+            id: entry.id,
+            projectId: entry.projectId,
+            worktreeId: entry.worktreeId,
+            personaId: entry.personaId,
+            personaName: persona?.name ?? entry.personaId,
+            role: persona?.role ?? '',
+            mailId: entry.mailId,
+            createdAt: entry.createdAt,
+            position: index + 1,
+          };
+        });
+        return ok(request.id, rows);
+      }
+      case 'gui.queueMove': {
+        const project = knownProject(ctx, params.projectId);
+        const id = str(params.id);
+        const toIndex = typeof params.toIndex === 'number' ? params.toIndex : undefined;
+        if (!id || toIndex === undefined) {
+          throw new ArtinareyError('INVALID_INPUT', 'queueMove needs an id and an index');
+        }
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        return ok(request.id, { moved: ctx.supervisor.moveQueue(project.id, id, toIndex) });
+      }
+      case 'gui.queueJump': {
+        const project = knownProject(ctx, params.projectId);
+        const id = str(params.id);
+        if (!id) throw new ArtinareyError('INVALID_INPUT', 'queueJump needs an id');
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        return ok(request.id, { jumped: await ctx.supervisor.jumpQueue(project.id, id) });
+      }
+      case 'gui.queueCancel': {
+        const project = knownProject(ctx, params.projectId);
+        const id = str(params.id);
+        if (!id) throw new ArtinareyError('INVALID_INPUT', 'queueCancel needs an id');
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        return ok(request.id, { cancelled: ctx.supervisor.cancelQueue(project.id, id) });
+      }
+      case 'gui.pendingWakes': {
+        const project = knownProject(ctx, params.projectId);
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        const rows: GuiPendingWake[] = ctx.supervisor.pendingWakes(project.id);
+        return ok(request.id, rows);
+      }
+      case 'gui.startPendingWake': {
+        const project = knownProject(ctx, params.projectId);
+        const personaId = str(params.personaId);
+        if (!personaId) {
+          throw new ArtinareyError('INVALID_INPUT', 'startPendingWake needs a persona');
+        }
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        const result = await ctx.supervisor.startPendingWake(project.id, personaId);
+        if (!result.ok) throw requestError(result.code, result.message);
+        return ok(request.id, { started: true, sessionId: result.session.id });
+      }
+      case 'gui.agentStop': {
+        const project = knownProject(ctx, params.projectId);
+        const personaId = str(params.personaId);
+        if (!personaId) throw new ArtinareyError('INVALID_INPUT', 'agentStop needs a persona');
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        const session = sessionsOf(ctx.supervisor, ctx, project.id)
+          .find((row) => row.personaId === personaId && row.status === 'running');
+        if (!session) return ok(request.id, { stopped: false });
+        return ok(request.id, { stopped: await ctx.supervisor.stopSession(session.id) });
+      }
+      case 'gui.agentRestart': {
+        const project = knownProject(ctx, params.projectId);
+        const personaId = str(params.personaId);
+        if (!personaId) throw new ArtinareyError('INVALID_INPUT', 'agentRestart needs a persona');
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        const result = await ctx.supervisor.restartForUser(project.id, personaId, 'continue', null, true);
+        if (!result.ok) throw requestError(result.code, result.message);
+        return ok(request.id, { restarted: true, sessionId: result.session.id });
+      }
+      case 'gui.agentNewSession': {
+        const project = knownProject(ctx, params.projectId);
+        const personaId = str(params.personaId);
+        if (!personaId) throw new ArtinareyError('INVALID_INPUT', 'agentNewSession needs a persona');
+        if (!ctx.supervisor) throw requestError('STORE_OFFLINE', 'supervisor is unavailable');
+        const result = await ctx.supervisor.startForUser(project.id, personaId, 'continue', undefined,
+          { reuse: false });
+        if (!result.ok) throw requestError(result.code, result.message);
+        return ok(request.id, { started: true, sessionId: result.session.id });
+      }
+      case 'gui.mailRead': {
+        const project = knownProject(ctx, params.projectId);
+        const mailId = str(params.mailId);
+        const read = bool(params.read);
+        if (!mailId || read === undefined) {
+          throw new ArtinareyError('INVALID_INPUT', 'mailRead needs a mail and a boolean');
+        }
+        const personaId = str(params.personaId) ?? 'user';
+        setMailRead(project.storeDir, personaId, mailId, read);
+        return ok(request.id, { id: mailId, read });
+      }
+      case 'gui.mailDelete': {
+        const project = knownProject(ctx, params.projectId);
+        const mailId = str(params.mailId);
+        if (!mailId) throw new ArtinareyError('INVALID_INPUT', 'mailDelete needs a mail');
+        const indexFile = join(ctx.paths.cacheRoot, project.id, 'index.sqlite');
+        try {
+          deleteMail(project.storeDir, mailId);
+        } catch (err) {
+          try { buildIndex(indexFile, project.storeDir); } catch { /* keep original */ }
+          throw err;
+        }
+        buildIndex(indexFile, project.storeDir);
+        return ok(request.id, { id: mailId, deleted: true });
+      }
+      case 'gui.mailEdit': {
+        const project = knownProject(ctx, params.projectId);
+        const mailId = str(params.mailId);
+        if (!mailId) throw new ArtinareyError('INVALID_INPUT', 'mailEdit needs a mail');
+        const subject = str(params.subject);
+        const body = str(params.body);
+        const changes = {
+          ...(subject ? { subject } : {}),
+          ...(body ? { body } : {}),
+        };
+        const indexFile = join(ctx.paths.cacheRoot, project.id, 'index.sqlite');
+        try {
+          editMail(project.storeDir, mailId, changes);
+        } catch (err) {
+          try { buildIndex(indexFile, project.storeDir); } catch { /* keep original */ }
+          throw err;
+        }
+        buildIndex(indexFile, project.storeDir);
+        return ok(request.id, { id: mailId, edited: true });
       }
       case 'gui.chat': {
         const project = knownProject(ctx, params.projectId);
@@ -635,6 +1040,56 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         }
 
         const result = await ctx.supervisor.startForUser(project.id, persona.id, message);
+        if (!result.ok) {
+          if (result.pending && result.approvalId) {
+            return ok(request.id, {
+              id: newId(), text: chatAwaitingApprovalText(result.approvalId), queued: false,
+              copiedTo: null, sessionId: '', approvalId: result.approvalId,
+            });
+          }
+          throw requestError(result.code, result.message);
+        }
+        return ok(request.id, {
+          id: newId(), text: chatStartedText(result.session.id), queued: false,
+          copiedTo: null, sessionId: result.session.id,
+        });
+      }
+      case 'gui.chatThread': {
+        const project = knownProject(ctx, params.projectId);
+        const role = str(params.role)?.trim();
+        if (!role) throw new ArtinareyError('INVALID_INPUT', 'chatThread needs a persona role');
+        const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
+        if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+        if (!ctx.supervisor) {
+          throw new ArtinareyError('STORE_OFFLINE', 'session supervisor is unavailable');
+        }
+        const [messages, status] = await Promise.all([
+          ctx.supervisor.readChatMessages(project.id, persona.id),
+          ctx.supervisor.readChatStatus(project.id, persona.id),
+        ]);
+        const thread: GuiChatThread = {
+          sessionId: status.sessionId,
+          thinking: status.thinking,
+          messages: chatMessageRows(messages),
+        };
+        return ok(request.id, thread);
+      }
+      case 'gui.chatNewSession': {
+        const project = knownProject(ctx, params.projectId);
+        const role = str(params.role)?.trim();
+        if (!role) throw new ArtinareyError('INVALID_INPUT', 'chatNewSession needs a persona role');
+        const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
+        if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+        if (!ctx.supervisor) {
+          throw new ArtinareyError('STORE_OFFLINE', 'session supervisor is unavailable');
+        }
+        const message = str(params.message)?.trim()
+          || `You are ${persona.role}. Continue from the last thing you were doing in this worktree, then ask the user for further instructions.`;
+        const worktreeId = str(params.worktreeId) ?? null;
+        const confirmed = bool(params.confirm) ?? false;
+        const result = await ctx.supervisor.restartForUser(
+          project.id, persona.id, message, worktreeId, confirmed,
+        );
         if (!result.ok) {
           if (result.pending && result.approvalId) {
             return ok(request.id, {

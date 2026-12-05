@@ -9,7 +9,7 @@ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
 export function Button({
   children, onClick, variant = 'secondary', disabled = false, busy = false,
-  type = 'button', icon, className = '',
+  type = 'button', icon, className = '', ariaLabel,
 }: {
   children: ReactNode;
   onClick?: () => void;
@@ -19,6 +19,7 @@ export function Button({
   type?: 'button' | 'submit';
   icon?: ReactNode;
   className?: string;
+  ariaLabel?: string;
 }) {
   return (
     <button
@@ -27,6 +28,7 @@ export function Button({
       onClick={onClick}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
+      aria-label={ariaLabel}
     >
       {busy ? <span className="btn-spinner" aria-hidden="true" /> : icon}
       <span>{children}</span>
@@ -117,6 +119,34 @@ export function TextField({
       {error
         ? <span className="field-error" id={`${id}-error`}>{error}</span>
         : hint ? <span className="field-hint" id={`${id}-hint`}>{hint}</span> : null}
+    </label>
+  );
+}
+
+export function TextArea({
+  id, label, value, onChange, placeholder, hint, rows = 5,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  hint?: string;
+  rows?: number;
+}) {
+  return (
+    <label className="field" htmlFor={id}>
+      <span className="field-label">{label}</span>
+      <textarea
+        id={id}
+        rows={rows}
+        className="field-input field-textarea"
+        value={value}
+        placeholder={placeholder}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {hint && <span className="field-hint" id={`${id}-hint`}>{hint}</span>}
     </label>
   );
 }

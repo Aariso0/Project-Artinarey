@@ -1,8 +1,10 @@
 import type {
-  GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
+  GuiAgent, GuiChatThread, GuiMail, GuiMailBody, GuiPendingWake, GuiPersona, GuiProject,
+  GuiQueueEntry, GuiReconnectResult, GuiWorktree, GuiWorktreeLock,
 } from '../../../packages/daemon/src/gui.ts';
 export type {
-  GuiMail, GuiPersona, GuiProject, GuiReconnectResult, GuiWorktree,
+  GuiAgent, GuiChatThread, GuiMail, GuiMailBody, GuiPendingWake, GuiPersona, GuiProject,
+  GuiQueueEntry, GuiReconnectResult, GuiWorktree, GuiWorktreeLock,
 } from '../../../packages/daemon/src/gui.ts';
 
 export type GuiProjectSetup = {
@@ -25,6 +27,7 @@ export type MailQuery = {
   recipient?: string;
   thread?: string;
   limit?: number;
+  personaId?: string;
 };
 
 export type GuiTask = {
@@ -63,6 +66,12 @@ export type GuiChatReply = {
   approvalId?: string;
 };
 
+export type GuiRemovalResult = {
+  removed: true;
+  auditWritten: boolean;
+  auditError?: string;
+};
+
 export type GuiStorage = {
   dataRoot: string;
   projects: Array<{ id: string; name: string; storeDir: string; bytes: number; freeBytes: number }>;
@@ -83,6 +92,7 @@ export type GuiApi = {
   personas(projectId: string): Promise<GuiPersona[]>;
   worktrees(projectId: string): Promise<GuiWorktree[]>;
   mail(query: MailQuery): Promise<GuiMail[]>;
+  mailBody(projectId: string, mailId: string): Promise<GuiMailBody>;
   tasks(projectId: string): Promise<GuiTask[]>;
   leases(projectId: string): Promise<GuiLease[]>;
   sessions(projectId: string): Promise<GuiSession[]>;
@@ -96,9 +106,15 @@ export type GuiApi = {
   cloneProject(url: string, target: string): Promise<GuiProjectSetup>;
   createWorktree(projectId: string, branch: string, path?: string): Promise<{ id: string; path: string }>;
   adoptWorktree(projectId: string, path: string): Promise<{ id: string; path: string }>;
+  removeWorktree(projectId: string, worktreeId: string): Promise<GuiRemovalResult>;
+  deleteWorktree(projectId: string, worktreeId: string): Promise<GuiRemovalResult>;
+  removeProject(projectId: string): Promise<GuiRemovalResult>;
+  deleteProject(projectId: string): Promise<GuiRemovalResult>;
   setHomeWorktree(projectId: string, personaId: string, worktreeId: string): Promise<{ ok: true }>;
   createPersona(projectId: string, role: string, name?: string): Promise<{ id: string }>;
   chat(projectId: string, message: string, role: string, sessionId?: string): Promise<GuiChatReply>;
+  chatThread(projectId: string, role: string): Promise<GuiChatThread>;
+  chatNewSession(projectId: string, role: string, confirm: boolean): Promise<GuiChatReply>;
   reconnectOpencode(): Promise<GuiReconnectResult>;
   storage(): Promise<GuiStorage>;
   setStorage(dataRoot: string): Promise<{ dataRoot: string }>;
@@ -107,6 +123,23 @@ export type GuiApi = {
   moveStatus(projectId: string): Promise<GuiMoveStatus>;
   moveUndo(projectId: string): Promise<GuiMoveStatus>;
   moveDeleteOld(projectId: string): Promise<{ deleted: boolean }>;
+  agents(projectId: string): Promise<GuiAgent[]>;
+  locks(projectId: string): Promise<GuiWorktreeLock[]>;
+  masterLock(projectId: string, worktreeId: string, enabled: boolean): Promise<{ worktreeId: string; enabled: boolean }>;
+  queue(projectId: string): Promise<GuiQueueEntry[]>;
+  queueMove(projectId: string, id: string, toIndex: number): Promise<{ moved: boolean }>;
+  queueJump(projectId: string, id: string): Promise<{ jumped: boolean }>;
+  queueCancel(projectId: string, id: string): Promise<{ cancelled: boolean }>;
+  pendingWakes(projectId: string): Promise<GuiPendingWake[]>;
+  startPendingWake(projectId: string, personaId: string): Promise<{ started: boolean; sessionId: string }>;
+  renamePersona(projectId: string, personaId: string, name: string): Promise<{ id: string; name: string }>;
+  editTodo(projectId: string, personaId: string, body: string): Promise<{ id: string }>;
+  agentStop(projectId: string, personaId: string): Promise<{ stopped: boolean }>;
+  agentRestart(projectId: string, personaId: string): Promise<{ restarted: boolean; sessionId: string }>;
+  agentNewSession(projectId: string, personaId: string): Promise<{ started: boolean; sessionId: string }>;
+  mailRead(projectId: string, mailId: string, read: boolean, personaId?: string): Promise<{ id: string; read: boolean }>;
+  mailDelete(projectId: string, mailId: string): Promise<{ id: string; deleted: boolean }>;
+  mailEdit(projectId: string, mailId: string, changes: { subject?: string; body?: string }): Promise<{ id: string; edited: boolean }>;
 };
 
 type CallArgs = { method: string; params: Record<string, unknown> };
@@ -179,6 +212,7 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     personas: (projectId) => get<GuiPersona[]>('personas', { projectId }, 'array'),
     worktrees: (projectId) => get<GuiWorktree[]>('worktrees', { projectId }, 'array'),
     mail: (query) => get<GuiMail[]>('mail', { ...query }, 'array'),
+    mailBody: (projectId, mailId) => get<GuiMailBody>('mailBody', { projectId, mailId }),
     tasks: (projectId) => get<GuiTask[]>('tasks', { projectId }, 'array'),
     leases: (projectId) => get<GuiLease[]>('leases', { projectId }, 'array'),
     sessions: (projectId) => get<GuiSession[]>('sessions', { projectId }, 'array'),
@@ -193,6 +227,10 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     createWorktree: (projectId, branch, path) =>
       get('createWorktree', { projectId, branch, ...(path ? { path } : {}) }),
     adoptWorktree: (projectId, path) => get('adoptWorktree', { projectId, path }),
+    removeWorktree: (projectId, worktreeId) => get('removeWorktree', { projectId, worktreeId }),
+    deleteWorktree: (projectId, worktreeId) => get('deleteWorktree', { projectId, worktreeId }),
+    removeProject: (projectId) => get('removeProject', { projectId }),
+    deleteProject: (projectId) => get('deleteProject', { projectId }),
     setHomeWorktree: (projectId, personaId, worktreeId) =>
       get('setHomeWorktree', { projectId, personaId, worktreeId }),
     createPersona: (projectId, role, name) =>
@@ -201,6 +239,9 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
       get('chat', {
         projectId, message, role, ...(sessionId ? { sessionId } : {}),
       }),
+    chatThread: (projectId, role) => get<GuiChatThread>('chatThread', { projectId, role }),
+    chatNewSession: (projectId, role, confirm) =>
+      get('chatNewSession', { projectId, role, confirm }),
     reconnectOpencode: () => get<GuiReconnectResult>('reconnectOpencode'),
     storage: () => get<GuiStorage>('storage'),
     setStorage: (dataRoot) => get('setStorage', { dataRoot }),
@@ -209,5 +250,23 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
     moveStatus: (projectId) => get('moveStatus', { projectId }),
     moveUndo: (projectId) => get('moveUndo', { projectId }),
     moveDeleteOld: (projectId) => get('moveDeleteOld', { projectId }),
+    agents: (projectId) => get<GuiAgent[]>('agents', { projectId }, 'array'),
+    locks: (projectId) => get<GuiWorktreeLock[]>('locks', { projectId }, 'array'),
+    masterLock: (projectId, worktreeId, enabled) => get('masterLock', { projectId, worktreeId, enabled }),
+    queue: (projectId) => get<GuiQueueEntry[]>('queue', { projectId }, 'array'),
+    queueMove: (projectId, id, toIndex) => get('queueMove', { projectId, id, toIndex }),
+    queueJump: (projectId, id) => get('queueJump', { projectId, id }),
+    queueCancel: (projectId, id) => get('queueCancel', { projectId, id }),
+    pendingWakes: (projectId) => get<GuiPendingWake[]>('pendingWakes', { projectId }, 'array'),
+    startPendingWake: (projectId, personaId) => get('startPendingWake', { projectId, personaId }),
+    renamePersona: (projectId, personaId, name) => get('renamePersona', { projectId, personaId, name }),
+    editTodo: (projectId, personaId, body) => get('editTodo', { projectId, personaId, body }),
+    agentStop: (projectId, personaId) => get('agentStop', { projectId, personaId }),
+    agentRestart: (projectId, personaId) => get('agentRestart', { projectId, personaId }),
+    agentNewSession: (projectId, personaId) => get('agentNewSession', { projectId, personaId }),
+    mailRead: (projectId, mailId, read, personaId) =>
+      get('mailRead', { projectId, mailId, read, ...(personaId ? { personaId } : {}) }),
+    mailDelete: (projectId, mailId) => get('mailDelete', { projectId, mailId }),
+    mailEdit: (projectId, mailId, changes) => get('mailEdit', { projectId, mailId, ...changes }),
   };
 }
