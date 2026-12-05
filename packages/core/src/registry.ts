@@ -244,24 +244,42 @@ export function openRegistry(file: string): Registry {
   const personaSchema = db.prepare(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'personas'",
   ).get() as { sql: string } | undefined;
-  if (personaSchema && /UNIQUE\s*\(\s*project_id\s*,\s*role\s*\)/i.test(personaSchema.sql)) {
+  if (personaSchema && !/COLLATE\s+NOCASE/i.test(personaSchema.sql)) {
     db.pragma('foreign_keys = OFF');
     try {
-      db.exec(`
-        CREATE TABLE personas_unique_name (
-          id TEXT PRIMARY KEY,
-          project_id TEXT NOT NULL REFERENCES projects(id),
-          role TEXT NOT NULL,
-          name TEXT NOT NULL,
-          vendor TEXT,
-          last_vendor_session_id TEXT,
-          UNIQUE(project_id, name)
-        );
-        INSERT INTO personas_unique_name (id, project_id, role, name, vendor, last_vendor_session_id)
-          SELECT id, project_id, role, name, vendor, last_vendor_session_id FROM personas;
-        DROP TABLE personas;
-        ALTER TABLE personas_unique_name RENAME TO personas;
-      `);
+      db.transaction(() => {
+        db.exec(`
+          DROP TABLE IF EXISTS personas_unique_name;
+          CREATE TABLE personas_unique_name (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id),
+            role TEXT NOT NULL,
+            name TEXT NOT NULL COLLATE NOCASE,
+            vendor TEXT,
+            last_vendor_session_id TEXT,
+            UNIQUE(project_id, name)
+          );
+        `);
+        const rows = db.prepare('SELECT * FROM personas ORDER BY project_id, id')
+          .all() as PersonaRow[];
+        const taken = new Map<string, Set<string>>();
+        const insert = db.prepare(`INSERT INTO personas_unique_name
+          (id, project_id, role, name, vendor, last_vendor_session_id)
+          VALUES (?, ?, ?, ?, ?, ?)`);
+        for (const row of rows) {
+          const used = taken.get(row.project_id) ?? new Set<string>();
+          taken.set(row.project_id, used);
+          let name = row.name;
+          let suffix = 2;
+          while (used.has(name.toLowerCase())) {
+            name = `${row.name} (${suffix})`;
+            suffix += 1;
+          }
+          used.add(name.toLowerCase());
+          insert.run(row.id, row.project_id, row.role, name, row.vendor, row.last_vendor_session_id);
+        }
+        db.exec('DROP TABLE personas; ALTER TABLE personas_unique_name RENAME TO personas;');
+      })();
     } finally {
       db.pragma('foreign_keys = ON');
     }
