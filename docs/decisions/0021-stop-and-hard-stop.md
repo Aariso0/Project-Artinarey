@@ -13,4 +13,4 @@ The ordinary stop interrupts the vendor session, ends the session row as `stoppe
 Deleting the row on every stop was rejected because continue would then start from nothing. Keeping a paused state that survives a daemon restart was rejected because the user asked for a one-shot interrupt, not a durable pause. Reusing the stop path for deletion was rejected because a deleted worktree must not keep a resumable session pointing at it.
 
 ## Consequences
-The daemon exposes two stop paths. The wake path and the Chat path reuse stopped sessions younger than a day; the hard stop makes a session ineligible for reuse.
+The daemon exposes two stop paths. The wake path and the Chat path reuse stopped sessions younger than a day; the hard stop makes a session ineligible for reuse. A session with a stop in progress rejects a second stop, because a stop that did not run must not release a binding a replacement launch now owns. A binding is also kept while an in-flight launch still reserves its persona.

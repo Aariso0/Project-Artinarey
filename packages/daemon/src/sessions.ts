@@ -186,6 +186,8 @@ export class SessionSupervisor {
   private readonly heldBySession = new Map<string, string>();
   /** Chat tasks whose vendor execution may still be live; settled after a confirmed stop. */
   private readonly activeChatTasks = new Set<string>();
+  /** A stop in progress keeps a second stop from releasing what it did not end. */
+  private readonly stoppingSessions = new Set<string>();
   private readonly restoredWakeBindings = new Set<string>();
   private readonly chatSettlementRetries = new Set<string>();
   /** Worktrees waiting for their holder; one session tree at a time. */
@@ -1605,34 +1607,39 @@ export class SessionSupervisor {
     const summaries = this.registry.projects.list()
       .flatMap((project) => readSessions(this.summaryFile(project.id)));
     const session = summaries.find((s) => s.id === id && s.status === 'running');
-    if (!session) return false;
-    if (session.vendorSessionId) {
-      try {
-        await this.adapter.interruptSession(session.vendorSessionId);
-      } catch {
-        return false;
-      }
-    }
-    endSession(this.summaryFile(session.projectId), id, 'stopped');
-    this.registry.sessions.end(id, new Date().toISOString());
+    if (!session || this.stoppingSessions.has(id)) return false;
+    this.stoppingSessions.add(id);
     try {
-      if (session.chatTaskId) {
-        this.activeChatTasks.delete(session.chatTaskId);
-        this.settleChatTask(this.storeOf(session.projectId), session.projectId, session.chatTaskId);
+      if (session.vendorSessionId) {
+        try {
+          await this.adapter.interruptSession(session.vendorSessionId);
+        } catch {
+          return false;
+        }
       }
+      endSession(this.summaryFile(session.projectId), id, 'stopped');
+      this.registry.sessions.end(id, new Date().toISOString());
+      try {
+        if (session.chatTaskId) {
+          this.activeChatTasks.delete(session.chatTaskId);
+          this.settleChatTask(this.storeOf(session.projectId), session.projectId, session.chatTaskId);
+        }
+      } finally {
+        const held = this.heldBySession.get(id);
+        if (held) {
+          this.dropPersona(held);
+          this.heldBySession.delete(id);
+        }
+        this.releaseSessionBinding(session, id);
+      }
+      const lock = this.worktreeLocks.get(session.worktreeId);
+      if (lock?.sessionId === id) {
+        await this.releaseWorktreeLock(session.projectId, session.worktreeId);
+      }
+      return true;
     } finally {
-      const held = this.heldBySession.get(id);
-      if (held) {
-        this.dropPersona(held);
-        this.heldBySession.delete(id);
-      }
-      this.releaseSessionBinding(session, id);
+      this.stoppingSessions.delete(id);
     }
-    const lock = this.worktreeLocks.get(session.worktreeId);
-    if (lock?.sessionId === id) {
-      await this.releaseWorktreeLock(session.projectId, session.worktreeId);
-    }
-    return true;
   }
 
   /**
@@ -1644,34 +1651,39 @@ export class SessionSupervisor {
     const summaries = this.registry.projects.list()
       .flatMap((project) => readSessions(this.summaryFile(project.id)));
     const session = summaries.find((s) => s.id === id && s.status === 'running');
-    if (!session) return false;
-    if (session.vendorSessionId) {
-      try {
-        await this.adapter.interruptSession(session.vendorSessionId);
-      } catch {
-        return false;
-      }
-    }
-    endSession(this.summaryFile(session.projectId), id, 'failed');
-    this.registry.sessions.end(id, new Date().toISOString());
+    if (!session || this.stoppingSessions.has(id)) return false;
+    this.stoppingSessions.add(id);
     try {
-      if (session.chatTaskId) {
-        this.activeChatTasks.delete(session.chatTaskId);
-        this.settleChatTask(this.storeOf(session.projectId), session.projectId, session.chatTaskId);
+      if (session.vendorSessionId) {
+        try {
+          await this.adapter.interruptSession(session.vendorSessionId);
+        } catch {
+          return false;
+        }
       }
+      endSession(this.summaryFile(session.projectId), id, 'failed');
+      this.registry.sessions.end(id, new Date().toISOString());
+      try {
+        if (session.chatTaskId) {
+          this.activeChatTasks.delete(session.chatTaskId);
+          this.settleChatTask(this.storeOf(session.projectId), session.projectId, session.chatTaskId);
+        }
+      } finally {
+        const held = this.heldBySession.get(id);
+        if (held) {
+          this.dropPersona(held);
+          this.heldBySession.delete(id);
+        }
+        this.releaseSessionBinding(session, id);
+      }
+      const lock = this.worktreeLocks.get(session.worktreeId);
+      if (lock?.sessionId === id) {
+        await this.releaseWorktreeLock(session.projectId, session.worktreeId);
+      }
+      return true;
     } finally {
-      const held = this.heldBySession.get(id);
-      if (held) {
-        this.dropPersona(held);
-        this.heldBySession.delete(id);
-      }
-      this.releaseSessionBinding(session, id);
+      this.stoppingSessions.delete(id);
     }
-    const lock = this.worktreeLocks.get(session.worktreeId);
-    if (lock?.sessionId === id) {
-      await this.releaseWorktreeLock(session.projectId, session.worktreeId);
-    }
-    return true;
   }
 
   /**
@@ -1682,6 +1694,7 @@ export class SessionSupervisor {
     const personaId = session.personaId;
     const worktreeId = session.worktreeId;
     if (!personaId || !worktreeId) return;
+    if (this.reservedPersonas.has(personaId)) return;
     const rows = this.registry.sessions.list(session.projectId)
       .filter((row) => row.worktreeId === worktreeId && row.personaId === personaId);
     const ownsBinding = this.restoredWakeBindings.has(sessionId)

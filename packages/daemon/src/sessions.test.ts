@@ -1015,6 +1015,32 @@ test('a stopped session does not release a binding authorized only by an older s
   }
 });
 
+test('an overlapping stop is rejected while the first stop is still waiting', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+    const worktreeId = started.session.worktreeId;
+
+    let releaseInterrupt!: () => void;
+    s.adapter.interruptSession = async () => {
+      await new Promise<void>((resolve) => { releaseInterrupt = resolve; });
+    };
+    const first = s.supervisor.stopSession(started.session.id);
+    const second = await s.supervisor.stopSession(started.session.id);
+    assert.equal(second, false);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, s.devs[0]);
+
+    releaseInterrupt();
+    assert.equal(await first, true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId), undefined);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('each Chat first prompt gets its own msg_ id', async () => {
   async function startInFreshProject(): Promise<string | undefined> {
     const s = setup(2);
