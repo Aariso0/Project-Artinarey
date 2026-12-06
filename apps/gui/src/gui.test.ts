@@ -9,7 +9,8 @@ import {
   App, AppView, appendChatReply, cancelPendingChat, chatPersonaRoles, chatThread,
   confirmationCopy, createAgentHandlers, createMailHandlers, createPersonaWithOutcome,
   createScopeGuard, initialScopeState, loadSnapshots, mailRecipientOptions, myMailQuery,
-  reconnectMcp, reconnectNotice, refreshLoadedScope, scopeReducer, scopedMailQuery, sendChatToPersona,
+  reconnectMcp, reconnectNotice, refreshLoadedScope, scopeReducer, scopedChatThread, scopedMailQuery,
+  sendChatToPersona,
   typedError, type PendingChatDecide, type ScopeState, type Snapshots,
 } from './App.tsx';
 import { createApi, type DaemonError, type GuiApi, type InvokeFn } from './api.ts';
@@ -744,6 +745,21 @@ test('Chat replies stay with the persona that received them', () => {
   assert.deepEqual(chatThread(byRole, 'researcher'), [], 'switching personas cannot reuse another thread');
   assert.deepEqual(appendChatReply(byRole, 'dev0', second), { dev0: [first, second] });
   assert.deepEqual(appendChatReply(byRole, 'researcher', second), { dev0: [first], researcher: [second] });
+});
+
+test('the Chat transcript shows only the selected project and persona', () => {
+  const thread = {
+    sessionId: 's1', thinking: false,
+    messages: [{ id: 'm1', role: 'user', text: 'hi', time: null }],
+  };
+  const state = { projectId: 'p1', role: 'dev0', thread };
+  assert.equal(scopedChatThread(state, 'p1', 'dev0'), thread);
+  assert.deepEqual(scopedChatThread(state, 'p1', 'dev1'), {
+    sessionId: null, thinking: false, messages: [],
+  }, 'switching persona hides the previous transcript');
+  assert.deepEqual(scopedChatThread(state, 'p2', 'dev0'), {
+    sessionId: null, thinking: false, messages: [],
+  }, 'switching project hides the previous transcript');
 });
 
 test('chatThread ignores inherited Object members as reply threads', () => {
