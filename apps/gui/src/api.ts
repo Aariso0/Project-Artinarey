@@ -112,9 +112,9 @@ export type GuiApi = {
   deleteProject(projectId: string): Promise<GuiRemovalResult>;
   setHomeWorktree(projectId: string, personaId: string, worktreeId: string): Promise<{ ok: true }>;
   createPersona(projectId: string, role: string, name?: string): Promise<{ id: string }>;
-  chat(projectId: string, message: string, role: string, sessionId?: string): Promise<GuiChatReply>;
-  chatThread(projectId: string, role: string): Promise<GuiChatThread>;
-  chatNewSession(projectId: string, role: string, confirm: boolean): Promise<GuiChatReply>;
+  chat(projectId: string, message: string, personaId: string, sessionId?: string): Promise<GuiChatReply>;
+  chatThread(projectId: string, personaId: string): Promise<GuiChatThread>;
+  chatNewSession(projectId: string, personaId: string, confirm: boolean): Promise<GuiChatReply>;
   reconnectOpencode(): Promise<GuiReconnectResult>;
   storage(): Promise<GuiStorage>;
   setStorage(dataRoot: string): Promise<{ dataRoot: string }>;
@@ -235,13 +235,14 @@ export function createApi(invokeFn: InvokeFn): GuiApi {
       get('setHomeWorktree', { projectId, personaId, worktreeId }),
     createPersona: (projectId, role, name) =>
       get('createPersona', { projectId, role, ...(name ? { name } : {}) }),
-    chat: (projectId, message, role, sessionId) =>
+    chat: (projectId, message, personaId, sessionId) =>
       get('chat', {
-        projectId, message, role, ...(sessionId ? { sessionId } : {}),
+        projectId, message, personaId, ...(sessionId ? { sessionId } : {}),
       }),
-    chatThread: (projectId, role) => get<GuiChatThread>('chatThread', { projectId, role }),
-    chatNewSession: (projectId, role, confirm) =>
-      get('chatNewSession', { projectId, role, confirm }),
+    chatThread: (projectId, personaId) =>
+      get<GuiChatThread>('chatThread', { projectId, personaId }),
+    chatNewSession: (projectId, personaId, confirm) =>
+      get('chatNewSession', { projectId, personaId, confirm }),
     reconnectOpencode: () => get<GuiReconnectResult>('reconnectOpencode'),
     storage: () => get<GuiStorage>('storage'),
     setStorage: (dataRoot) => get('setStorage', { dataRoot }),

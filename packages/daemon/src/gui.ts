@@ -10,7 +10,7 @@ import {
   writePersona, writeTodo,
   adoptWorktree as coreAdoptWorktree, createWorktree as coreCreateWorktree, planWorktree,
   cloneProjectInto, deleteProject, detachWorktreePersonas, registerProjectAt, removeWorktree,
-  unregisterProject, unregisterWorktree, uncoveredFiles, type Project, type Registry,
+  unregisterProject, unregisterWorktree, uncoveredFiles, type Persona, type Project, type Registry,
   type SessionSummary, type XdgPaths,
 } from '@artinarey/core';
 import {
@@ -260,6 +260,23 @@ function knownProject(ctx: RpcContext, projectId: unknown): Project {
     throw requestError('INVALID_REQUEST', 'a known projectId is required');
   }
   return ctx.registry.projects.get(projectId)!;
+}
+
+/** Chat targets one persona: an id is authoritative, a role remains a legacy fallback. */
+function chatPersona(ctx: RpcContext, project: Project, params: Record<string, unknown>): Persona {
+  const personaId = str(params.personaId)?.trim();
+  if (personaId) {
+    const persona = ctx.registry.personas.get(personaId);
+    if (!persona || persona.projectId !== project.id) {
+      throw new ArtinareyError('NOT_FOUND', `unknown persona: ${personaId}`);
+    }
+    return persona;
+  }
+  const role = str(params.role)?.trim();
+  if (!role) throw new ArtinareyError('INVALID_INPUT', 'chat needs a personaId or role');
+  const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
+  if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+  return persona;
 }
 
 /** Shared by the window and the CLI: one senior dev, and unique names, per project. */
@@ -1020,10 +1037,7 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const project = knownProject(ctx, params.projectId);
         const message = str(params.message);
         if (!message) throw new ArtinareyError('INVALID_INPUT', 'chat needs a message');
-        const role = str(params.role)?.trim();
-        if (!role) throw new ArtinareyError('INVALID_INPUT', 'chat needs a persona role');
-        const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
-        if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+        const persona = chatPersona(ctx, project, params);
         if (!ctx.supervisor) {
           throw new ArtinareyError('STORE_OFFLINE', 'session supervisor is unavailable');
         }
@@ -1068,10 +1082,7 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
       }
       case 'gui.chatThread': {
         const project = knownProject(ctx, params.projectId);
-        const role = str(params.role)?.trim();
-        if (!role) throw new ArtinareyError('INVALID_INPUT', 'chatThread needs a persona role');
-        const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
-        if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+        const persona = chatPersona(ctx, project, params);
         if (!ctx.supervisor) {
           throw new ArtinareyError('STORE_OFFLINE', 'session supervisor is unavailable');
         }
@@ -1088,10 +1099,7 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
       }
       case 'gui.chatNewSession': {
         const project = knownProject(ctx, params.projectId);
-        const role = str(params.role)?.trim();
-        if (!role) throw new ArtinareyError('INVALID_INPUT', 'chatNewSession needs a persona role');
-        const persona = ctx.registry.personas.list(project.id).find((p) => p.role === role);
-        if (!persona) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${role}`);
+        const persona = chatPersona(ctx, project, params);
         if (!ctx.supervisor) {
           throw new ArtinareyError('STORE_OFFLINE', 'session supervisor is unavailable');
         }

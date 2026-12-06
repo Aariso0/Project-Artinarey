@@ -866,19 +866,19 @@ function ThinkingIndicator({ visible, transition }: {
   );
 }
 
-export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, busy, inputRef, focusSignal = 0, onFocusHandled, modalOpen = false, thread, onNewSession }: {
+export function ChatView({ replies, personas, selectedPersonaId, onSelectPersona, onSend, busy, inputRef, focusSignal = 0, onFocusHandled, modalOpen = false, thread, onNewSession }: {
   replies: GuiChatReply[];
-  roles: string[];
-  selectedRole: string;
-  onSelectRole: (role: string) => void;
-  onSend: (message: string, role: string) => Promise<boolean>;
+  personas: Array<{ id: string; label: string }>;
+  selectedPersonaId: string;
+  onSelectPersona: (personaId: string) => void;
+  onSend: (message: string, personaId: string) => Promise<boolean>;
   busy: boolean;
   inputRef?: RefObject<HTMLInputElement | null>;
   focusSignal?: number;
   onFocusHandled?: () => void;
   modalOpen?: boolean;
   thread?: GuiChatThread;
-  onNewSession?: (role: string) => Promise<boolean>;
+  onNewSession?: (personaId: string) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState('');
   const editGeneration = useRef(0);
@@ -889,9 +889,9 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
   }, [focusSignal, inputRef, onFocusHandled]);
   async function submit() {
     const message = draft.trim();
-    if (!message || !selectedRole || busy) return;
+    if (!message || !selectedPersonaId || busy) return;
     const generation = editGeneration.current;
-    if (await onSend(message, selectedRole) && editGeneration.current === generation) setDraft('');
+    if (await onSend(message, selectedPersonaId) && editGeneration.current === generation) setDraft('');
   }
   return (
     <Panel id="chat" title="Chat" meta={entries.length ? `${entries.length} messages` : undefined}>
@@ -910,12 +910,12 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
         <Select
           id="chat-persona"
           label="Persona"
-          value={selectedRole}
+          value={selectedPersonaId}
           options={[
             { value: '', label: 'Choose a persona' },
-            ...roles.map((role) => ({ value: role, label: role })),
+            ...personas.map((persona) => ({ value: persona.id, label: persona.label })),
           ]}
-          onChange={onSelectRole}
+          onChange={onSelectPersona}
         />
         <TextField
           id={CHAT_INPUT_ID}
@@ -938,14 +938,14 @@ export function ChatView({ replies, roles, selectedRole, onSelectRole, onSend, b
           variant="primary"
           type="submit"
           busy={busy}
-          disabled={!draft.trim() || !selectedRole}
+          disabled={!draft.trim() || !selectedPersonaId}
         >Send</Button>
         {onNewSession && (
           <Button
             type="button"
             busy={busy}
-            disabled={!selectedRole}
-            onClick={() => { void onNewSession(selectedRole); }}
+            disabled={!selectedPersonaId}
+            onClick={() => { void onNewSession(selectedPersonaId); }}
           >New session</Button>
         )}
       </form>

@@ -680,6 +680,36 @@ test('gui.chat delivers to the chosen persona\'s live session and writes no mail
   assert.equal(existsSync(join(s.project.storeDir, 'mail')), false, 'no mail file from Chat');
 });
 
+test('gui.chat targets a shared role by persona id, not by role alone', async (t) => {
+  const s = setup();
+  track(t, s);
+  const twin = s.registry.personas.create({
+    projectId: s.project.id, role: 'dev0', name: 'Dev Twin',
+  });
+  const liveId = seedRunningSession(s, twin.id, s.worktreeIds[0]!);
+  const summaries = readSessions(sessionLogFile(s.paths.cacheRoot, s.project.id));
+  const sent: Array<{ id: string; text: string }> = [];
+  const supervisor = supervisorCtx(s, {
+    sessions: () => summaries,
+    sendMessage: async (id: string, text: string) => { sent.push({ id, text }); return true; },
+  });
+
+  const response = await handleGuiRequest({
+    id: 'chat', method: 'gui.chat',
+    params: { projectId: s.project.id, personaId: twin.id, message: 'Continue the work.' },
+  }, supervisor);
+  assert.equal(response.ok, true, response.ok ? '' : response.error.message);
+  assert.equal(response.ok ? (response.result as { sessionId: string }).sessionId : null, liveId);
+  assert.deepEqual(sent, [{ id: liveId, text: 'Continue the work.' }]);
+
+  const mismatch = await handleGuiRequest({
+    id: 'bad', method: 'gui.chat',
+    params: { projectId: s.project.id, personaId: 'missing', role: 'dev0', message: 'hello' },
+  }, supervisor);
+  assert.equal(mismatch.ok, false);
+  if (!mismatch.ok) assert.equal(mismatch.error.code, 'NOT_FOUND');
+});
+
 test('gui.chat starts a supervisor session with a typed reply and no mail fallback', async (t) => {
   const s = setup();
   track(t, s);

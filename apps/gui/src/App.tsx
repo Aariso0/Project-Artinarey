@@ -183,8 +183,19 @@ export function mailReaderFor(personas: GuiPersona[], recipient: string, current
   return found?.id ?? current;
 }
 
-export function chatPersonaRoles(personas: GuiPersona[]): string[] {
-  return [...new Set(personas.map((persona) => persona.role).filter(Boolean))];
+export type ChatPersonaTarget = { id: string; label: string };
+
+export function chatPersonaTargets(personas: GuiPersona[]): ChatPersonaTarget[] {
+  const roleCounts = new Map<string, number>();
+  for (const persona of personas) {
+    roleCounts.set(persona.role, (roleCounts.get(persona.role) ?? 0) + 1);
+  }
+  return personas.map((persona) => ({
+    id: persona.id,
+    label: (roleCounts.get(persona.role) ?? 0) > 1
+      ? `${persona.role} (${persona.name})`
+      : persona.role,
+  }));
 }
 
 export type ChatRepliesByRole = Record<string, GuiChatReply[]>;
@@ -202,22 +213,25 @@ export function appendChatReply(
   return { ...repliesByRole, [role]: [...chatThread(repliesByRole, role), reply] };
 }
 
-export type ScopedChatThread = { projectId: string; role: string; thread: GuiChatThread };
+export type ScopedChatThread = { projectId: string; personaId: string; thread: GuiChatThread };
 
 const EMPTY_CHAT_THREAD: GuiChatThread = { sessionId: null, thinking: false, messages: [] };
 
 export function scopedChatThread(
   state: ScopedChatThread,
   projectId: string,
-  role: string,
+  personaId: string,
 ): GuiChatThread {
-  return state.projectId === projectId && state.role === role ? state.thread : EMPTY_CHAT_THREAD;
+  return state.projectId === projectId && state.personaId === personaId
+    ? state.thread
+    : EMPTY_CHAT_THREAD;
 }
 
 export type PersonaChatSend = {
   api: GuiApi;
   projectId: string;
   message: string;
+  personaId: string;
   role: string;
   personaExists: boolean;
   sessionId?: string;
@@ -238,12 +252,14 @@ export function cancelPendingChat(ref: { current: PendingChatDecide | null }): v
 
 /** A missing persona is created only after an explicit Yes; No never writes. */
 export async function sendChatToPersona(input: PersonaChatSend): Promise<boolean> {
-  const { api, projectId, message, role, personaExists } = input;
-  if (!message || !role) return false;
+  const { api, projectId, message, personaId, role, personaExists } = input;
+  if (!message || !personaId) return false;
+  let target = personaId;
   if (!personaExists) {
     if (!await input.confirmCreate()) return false;
     try {
-      await api.createPersona(projectId, role);
+      const created = await api.createPersona(projectId, role);
+      target = created.id;
       input.onCreated();
     } catch (err) {
       input.onError(typedError(err));
@@ -251,7 +267,7 @@ export async function sendChatToPersona(input: PersonaChatSend): Promise<boolean
     }
   }
   try {
-    input.onReply(await api.chat(projectId, message, role, input.sessionId));
+    input.onReply(await api.chat(projectId, message, target, input.sessionId));
     input.onDelivered();
     return true;
   } catch (err) {
@@ -547,10 +563,10 @@ export function AppView({
   const [newWorktree, setNewWorktree] = useState(false);
   const [newPersona, setNewPersona] = useState(false);
   const [adopt, setAdopt] = useState(false);
-  const [chatRole, setChatRole] = useState('');
-  const replies = chatThread(repliesByRole, chatRole);
+  const [chatPersonaId, setChatPersonaId] = useState('');
+  const replies = chatThread(repliesByRole, chatPersonaId);
   const [chatThreadState, setChatThreadState] = useState<ScopedChatThread>({
-    projectId: '', role: '', thread: EMPTY_CHAT_THREAD,
+    projectId: '', personaId: '', thread: EMPTY_CHAT_THREAD,
   });
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const confirmationResolve = useRef<((accepted: boolean) => void) | null>(null);
@@ -567,15 +583,15 @@ export function AppView({
   const selectedProject = snapshots.projects.find((p) => p.id === loadedScope.projectId)
     ?? snapshots.projects[0];
   const projectId = selectedProject?.id ?? '';
-  const visibleChatThread = scopedChatThread(chatThreadState, projectId, chatRole);
+  const visibleChatThread = scopedChatThread(chatThreadState, projectId, chatPersonaId);
   const chatProjectGeneration = useRef(0);
-  const chatSelection = useRef({ projectId, role: chatRole });
+  const chatSelection = useRef({ projectId, personaId: chatPersonaId });
   useLayoutEffect(() => {
-    chatSelection.current = { projectId, role: chatRole };
-  }, [projectId, chatRole]);
-  function applyChatThread(id: string, role: string, next: GuiChatThread) {
-    if (chatSelection.current.projectId !== id || chatSelection.current.role !== role) return;
-    setChatThreadState({ projectId: id, role, thread: next });
+    chatSelection.current = { projectId, personaId: chatPersonaId };
+  }, [projectId, chatPersonaId]);
+  function applyChatThread(id: string, personaId: string, next: GuiChatThread) {
+    if (chatSelection.current.projectId !== id || chatSelection.current.personaId !== personaId) return;
+    setChatThreadState({ projectId: id, personaId, thread: next });
   }
   const pending = approvalsPending(snapshots.approvals);
   const visibleMove = move && move.projectId === projectId ? move : null;
@@ -594,8 +610,8 @@ export function AppView({
     setMove(null);
     setTarget('');
     setRepliesByRole({});
-    setChatRole('');
-    setChatThreadState({ projectId, role: '', thread: EMPTY_CHAT_THREAD });
+    setChatPersonaId('');
+    setChatThreadState({ projectId, personaId: '', thread: EMPTY_CHAT_THREAD });
     finishConfirmation(false);
     setPendingChat(null);
     return () => cancelPendingChat(pendingChatDecide);
@@ -614,14 +630,14 @@ export function AppView({
   }, [api, section, projectId, onActionError]);
 
   useEffect(() => {
-    if (section !== 'chat' || !projectId || !chatRole) return;
+    if (section !== 'chat' || !projectId || !chatPersonaId) return;
     let active = true;
     const generation = chatProjectGeneration.current;
     const load = async () => {
       try {
-        const next = await api.chatThread(projectId, chatRole);
+        const next = await api.chatThread(projectId, chatPersonaId);
         if (active && chatProjectGeneration.current === generation) {
-          applyChatThread(projectId, chatRole, next);
+          applyChatThread(projectId, chatPersonaId, next);
         }
       } catch {
         return;
@@ -630,7 +646,7 @@ export function AppView({
     void load();
     const timer = window.setInterval(() => { void load(); }, 1200);
     return () => { active = false; window.clearInterval(timer); };
-  }, [api, section, projectId, chatRole]);
+  }, [api, section, projectId, chatPersonaId]);
 
   const chatFocusHandled = useCallback(() => {
     setChatFocusSignal(consumeChatFocusSignal);
@@ -721,8 +737,8 @@ export function AppView({
     reconnect: onReconnect,
     newSession: () => {
       if (section === 'chat') {
-        const target = snapshots.agents.find((agent) => agent.role === chatRole);
-        if (target) void newChatSession(target.role);
+        const target = snapshots.agents.find((agent) => agent.id === chatPersonaId);
+        if (target) void newChatSession(target.id);
         return;
       }
       if (selectedAgent) agentHandlers.newSession(selectedAgent.id);
@@ -742,7 +758,7 @@ export function AppView({
     },
   }, () => modalOpen), [
     modalOpen, onSection, onReconnect, agentHandlers, mailHandlers, selectedAgent, selectedMail,
-    section, chatRole, snapshots.agents, projectId, visibleChatThread.thinking, api, onRefresh, onActionError,
+    section, chatPersonaId, snapshots.agents, projectId, visibleChatThread.thinking, api, onRefresh, onActionError,
   ]);
 
   useEffect(() => {
@@ -750,24 +766,24 @@ export function AppView({
     return () => window.removeEventListener('keydown', shortcutHandler);
   }, [shortcutHandler]);
 
-  async function reloadChatThread(id: string, role: string) {
+  async function reloadChatThread(id: string, personaId: string) {
     const generation = chatProjectGeneration.current;
     try {
-      const next = await api.chatThread(id, role);
-      if (chatProjectGeneration.current === generation) applyChatThread(id, role, next);
+      const next = await api.chatThread(id, personaId);
+      if (chatProjectGeneration.current === generation) applyChatThread(id, personaId, next);
     } catch {
       return;
     }
   }
 
-  async function startChatSession(id: string, role: string, confirm: boolean): Promise<'ok' | 'needs_confirmation'> {
+  async function startChatSession(id: string, personaId: string, confirm: boolean): Promise<'ok' | 'needs_confirmation'> {
     const generation = chatProjectGeneration.current;
     beginChatBusy();
     try {
-      const reply = await api.chatNewSession(id, role, confirm);
+      const reply = await api.chatNewSession(id, personaId, confirm);
       if (chatProjectGeneration.current === generation) {
-        setRepliesByRole((current) => appendChatReply(current, role, reply));
-        await reloadChatThread(id, role);
+        setRepliesByRole((current) => appendChatReply(current, personaId, reply));
+        await reloadChatThread(id, personaId);
       }
       onRefresh();
       return 'ok';
@@ -780,23 +796,25 @@ export function AppView({
     }
   }
 
-  async function newChatSession(role: string): Promise<boolean> {
-    if (!projectId || !role) return false;
+  async function newChatSession(personaId: string): Promise<boolean> {
+    if (!projectId || !personaId) return false;
     if (chatBusy) {
       onNotice('Wait for the current chat request to finish before starting a new session.');
       return false;
     }
+    const persona = snapshots.agents.find((agent) => agent.id === personaId);
+    const label = persona?.role || personaId;
     const confirmedRestart = async () => {
-      const result = await startChatSession(projectId, role, true);
+      const result = await startChatSession(projectId, personaId, true);
       if (result !== 'ok') throw { code: 'NEEDS_CONFIRMATION', message: 'Session still busy; confirm restart again.' };
     };
     try {
       if (visibleChatThread.thinking) {
-        return requestConfirmation('chat-restart', role, confirmedRestart, 'New session started.');
+        return requestConfirmation('chat-restart', label, confirmedRestart, 'New session started.');
       }
-      const result = await startChatSession(projectId, role, false);
+      const result = await startChatSession(projectId, personaId, false);
       if (result === 'ok') return true;
-      return requestConfirmation('chat-restart', role, confirmedRestart, 'New session started.');
+      return requestConfirmation('chat-restart', label, confirmedRestart, 'New session started.');
     } catch (err) {
       onActionError(typedError(err));
       return false;
@@ -1041,26 +1059,29 @@ export function AppView({
                 <ChatView
                   key={projectId}
                   replies={replies}
-                  roles={chatPersonaRoles(snapshots.personas)}
-                  selectedRole={chatRole}
-                  onSelectRole={setChatRole}
+                  personas={chatPersonaTargets(snapshots.personas)}
+                  selectedPersonaId={chatPersonaId}
+                  onSelectPersona={setChatPersonaId}
                   busy={chatBusy}
                   inputRef={chatInputRef}
                   focusSignal={chatFocusSignal}
                   onFocusHandled={chatFocusHandled}
                   modalOpen={modalOpen}
                   thread={visibleChatThread}
-                  onNewSession={(role) => newChatSession(role)}
-                  onSend={async (message, role) => {
+                  onNewSession={(personaId) => newChatSession(personaId)}
+                  onSend={async (message, personaId) => {
                     const generation = chatProjectGeneration.current;
+                    const persona = snapshots.personas.find((row) => row.id === personaId);
+                    const role = persona?.role ?? '';
                     beginChatBusy();
                     try {
                       return await sendChatToPersona({
                         api,
                         projectId,
                         message,
+                        personaId,
                         role,
-                        personaExists: snapshots.personas.some((persona) => persona.role === role),
+                        personaExists: Boolean(persona),
                         confirmCreate: () => new Promise<boolean>((resolve) => {
                           const decide: PendingChatDecide = (create) => {
                             pendingChatDecide.current = null;
@@ -1071,8 +1092,8 @@ export function AppView({
                         }),
                         onReply: (reply) => {
                           if (chatProjectGeneration.current === generation) {
-                            setRepliesByRole((current) => appendChatReply(current, role, reply));
-                            void reloadChatThread(projectId, role);
+                            setRepliesByRole((current) => appendChatReply(current, personaId, reply));
+                            void reloadChatThread(projectId, personaId);
                           }
                         },
                         onError: onActionError,

@@ -29,3 +29,4 @@ Read this file before searching the rest of `docs/`.
 | [0023-my-mail-tab](decisions/0023-my-mail-tab.md) | Why My mail lists metadata but reads one body on demand. |
 | [0024-roster-full-ids](decisions/0024-roster-full-ids.md) | Why the agent roster prints full persona and worktree ids. |
 | [0025-persona-name-case-insensitive](decisions/0025-persona-name-case-insensitive.md) | Why `Dev` and `dev` are the same persona name in one project. |
+| [0026-chat-persona-id](decisions/0026-chat-persona-id.md) | Why Chat selects a persona by id when roles repeat. |

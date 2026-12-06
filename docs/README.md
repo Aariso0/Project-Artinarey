@@ -31,3 +31,4 @@
 - [0023-my-mail-tab.md](decisions/0023-my-mail-tab.md)
 - [0024-roster-full-ids.md](decisions/0024-roster-full-ids.md)
 - [0025-persona-name-case-insensitive.md](decisions/0025-persona-name-case-insensitive.md)
+- [0026-chat-persona-id.md](decisions/0026-chat-persona-id.md)
