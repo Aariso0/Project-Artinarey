@@ -604,6 +604,52 @@ test('concurrent launches are counted once after their registry rows exist', asy
   }
 });
 
+test('a removal cancels a launch before it records a session or sends a prompt', async () => {
+  const s = setup();
+  try {
+    const release = gateServe(s.adapter);
+    const launch = s.supervisor.requestSession(s.caller, {
+      persona_id: s.devs[0]!, task_id: 'T-0',
+    });
+    await waitFor(() => s.supervisor.liveCount(s.project.id) === 1);
+    s.supervisor.cancelLaunches(s.project.id);
+    release();
+
+    const result = await launch;
+    assert.equal(result.ok, false);
+    assert.deepEqual(s.adapter.prompts, []);
+    assert.deepEqual(s.registry.sessions.list(s.project.id), []);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+    assert.equal(s.supervisor.liveCount(s.project.id), 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a removal cancels a launch that already has a registry row', async () => {
+  const s = setup();
+  try {
+    const release = gateCreateSession(s.adapter);
+    const launch = s.supervisor.requestSession(s.caller, {
+      persona_id: s.devs[0]!, task_id: 'T-0',
+    });
+    await waitFor(() => s.registry.sessions.list(s.project.id).length === 1);
+    s.supervisor.cancelLaunches(s.project.id, s.worktreeIds[1]!);
+    release();
+
+    const result = await launch;
+    assert.equal(result.ok, false);
+    assert.deepEqual(s.adapter.prompts, []);
+    assert.deepEqual(s.adapter.interrupted, ['vendor-1']);
+    const row = s.registry.sessions.list(s.project.id)[0]!;
+    assert.ok(row.endedAt);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+    assert.equal(s.supervisor.liveCount(s.project.id), 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('an approved cap spawn reserves capacity before its first await', async () => {
   const s = setup(6);
   try {

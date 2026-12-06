@@ -167,6 +167,10 @@ function inside(root: string, target: string): boolean {
   return target === root || target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 }
 
+function launchKey(projectId: string, worktreeId: string): string {
+  return `${projectId}\u0000${worktreeId}`;
+}
+
 export class SessionSupervisor {
   private readonly registry: Registry;
   private readonly paths: XdgPaths;
@@ -188,6 +192,10 @@ export class SessionSupervisor {
   private readonly activeChatTasks = new Set<string>();
   /** A stop in progress keeps a second stop from releasing what it did not end. */
   private readonly stoppingSessions = new Set<string>();
+  /** Launches that reached their reservation but have not recorded a summary yet. */
+  private readonly launching = new Set<string>();
+  /** Launches a stop or removal asked to abandon after their current await. */
+  private readonly cancelledLaunches = new Set<string>();
   private readonly restoredWakeBindings = new Set<string>();
   private readonly chatSettlementRetries = new Set<string>();
   /** Worktrees waiting for their holder; one session tree at a time. */
@@ -227,6 +235,26 @@ export class SessionSupervisor {
   private reserve(projectId: string, personaId: string): void {
     this.reservedByProject.set(projectId, (this.reservedByProject.get(projectId) ?? 0) + 1);
     this.reservedPersonas.add(personaId);
+  }
+
+  /** A stop or removal cancels matching launches before their first prompt. */
+  cancelLaunches(projectId: string, worktreeId?: string): void {
+    for (const key of this.launching) {
+      const [launchedProject, launchedWorktree] = key.split('\u0000');
+      if (launchedProject !== projectId) continue;
+      if (worktreeId && launchedWorktree !== worktreeId) continue;
+      this.cancelledLaunches.add(key);
+    }
+  }
+
+  private launchCancelled(projectId: string, worktreeId: string): boolean {
+    return this.cancelledLaunches.has(launchKey(projectId, worktreeId));
+  }
+
+  private finishLaunch(projectId: string, worktreeId: string): void {
+    const key = launchKey(projectId, worktreeId);
+    this.launching.delete(key);
+    this.cancelledLaunches.delete(key);
   }
 
   private dropCapacity(projectId: string): void {
@@ -910,6 +938,11 @@ export class SessionSupervisor {
     const previousState = readPersona(storeDir, persona.id);
     const originalWorktree = this.boundWorktree(persona.id);
     this.reserve(caller.projectId, persona.id);
+    this.launching.add(launchKey(caller.projectId, worktree.id));
+    const cancelIfRequested = () => {
+      if (!this.launchCancelled(caller.projectId, worktree.id)) return;
+      throw new Error('launch cancelled because the worktree is being removed');
+    };
     let capacityHeld = true;
     let personaHeld = true;
     const releaseCapacity = () => {
@@ -941,12 +974,14 @@ export class SessionSupervisor {
       rollbackClaim();
       releaseCapacity();
       releasePersona();
+      this.finishLaunch(caller.projectId, worktree.id);
       return fail('STORE_OFFLINE', `spawn failed: ${(err as Error).message ?? String(err)}`);
     }
     if (!claim.ok) {
       rollbackClaim();
       releaseCapacity();
       releasePersona();
+      this.finishLaunch(caller.projectId, worktree.id);
       return fail(claim.code, claim.message);
     }
 
@@ -956,6 +991,7 @@ export class SessionSupervisor {
     let summaryAppended = false;
     try {
       const serve = await this.adapter.ensureServe();
+      cancelIfRequested();
       sessionId = this.registry.sessions.append({
         projectId: caller.projectId,
         worktreeId: worktree.id,
@@ -984,9 +1020,11 @@ export class SessionSupervisor {
       };
       vendorSessionId = input.reuse_session_id
         ?? await this.adapter.createSession(serve, worktree.path);
+      cancelIfRequested();
       summary.vendorSessionId = vendorSessionId;
       appendSession(this.summaryFile(caller.projectId), summary);
       summaryAppended = true;
+      cancelIfRequested();
       // The lock is taken before the prompt: a worktree with a prompt in flight
       // is busy even if the vendor has not started the turn yet.
       const lock = this.lockOf(worktree.id);
@@ -1010,6 +1048,7 @@ export class SessionSupervisor {
       // OpenCode requires message ids to start with `msg_`; a fresh id avoids
       // reusing a vendor message id across launches.
       await this.adapter.sendPrompt(serve, vendorSessionId, prompt, `msg_${newId()}`);
+      cancelIfRequested();
       const persisted = this.sessions(caller.projectId).find((s) => s.id === sessionId);
       if (!persisted || persisted.status !== 'running') {
         releasePersona();
@@ -1021,6 +1060,7 @@ export class SessionSupervisor {
         if (stale?.sessionId === sessionId) this.worktreeLocks.delete(worktree.id);
         // Only the success shape carries a session summary, so report the
         // persisted state there instead of inventing a spawn failure.
+        this.finishLaunch(caller.projectId, worktree.id);
         return {
           ok: true,
           session: settled,
@@ -1030,6 +1070,7 @@ export class SessionSupervisor {
       }
       this.registry.personas.setVendor(persona.id, summary.vendor, vendorSessionId);
       releasePersona();
+      this.finishLaunch(caller.projectId, worktree.id);
       return {
         ok: true,
         session: persisted,
@@ -1085,6 +1126,7 @@ export class SessionSupervisor {
           if (chatTaskId) this.activeChatTasks.add(chatTaskId);
         }
       }
+      this.finishLaunch(caller.projectId, worktree.id);
       return fail('STORE_OFFLINE', `spawn failed: ${(err as Error).message ?? String(err)}`);
     }
   }

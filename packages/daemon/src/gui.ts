@@ -354,6 +354,7 @@ async function stopRunningSessions(
 ): Promise<void> {
   const supervisor = ctx.supervisor;
   if (!supervisor) return;
+  supervisor.cancelLaunches(projectId, worktreeId);
   const sessions = sessionsOf(supervisor, ctx, projectId)
     .filter((session) => session.status === 'running'
       && (!worktreeId || session.worktreeId === worktreeId));
