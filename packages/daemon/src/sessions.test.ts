@@ -1456,6 +1456,56 @@ test('a failed shared release is retried after the Chat task is already done', a
   }
 });
 
+test('a follow-up Chat reacquires the lock, binding and lease before prompting', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, s.worktreeIds[1]!, started.vendorSessionId,
+    ), true);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+    const promptsBefore = s.adapter.prompts.length;
+
+    assert.equal(await s.supervisor.sendMessage(started.session.id, 'follow up'), true);
+
+    assert.equal(s.adapter.prompts.length, promptsBefore + 1);
+    assert.equal(s.adapter.prompts.at(-1)?.text, 'follow up');
+    const lock = s.supervisor.locks(s.project.id)
+      .find((candidate) => candidate.worktreeId === s.worktreeIds[1]!);
+    assert.equal(lock?.holder, s.devs[0]);
+    assert.equal(lock?.sessionId, started.session.id);
+    assert.ok(lock?.taskId);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === lock?.taskId)?.status,
+      'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), lock?.taskId);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a follow-up Chat refuses a busy session without prompting', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
+    s.adapter.status = 'busy';
+    const promptsBefore = s.adapter.prompts.length;
+
+    assert.equal(await s.supervisor.sendMessage(started.session.id, 'follow up'), false);
+    assert.equal(s.adapter.prompts.length, promptsBefore);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a confirmed stop frees the held persona even when the task journal is unavailable', async () => {
   const s = setup(2);
   try {

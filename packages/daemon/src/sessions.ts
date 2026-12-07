@@ -1134,12 +1134,16 @@ export class SessionSupervisor {
   /** Deliver to a running vendor session; false means the session refused the message. */
   async sendMessage(sessionId: string, text: string): Promise<boolean> {
     const session = this.registry.projects.list()
-      .flatMap((project) => readSessions(this.summaryFile(project.id)))
-      .find((row) => row.id === sessionId && row.status === 'running' && row.vendorSessionId);
-    if (!session?.vendorSessionId) return false;
-    const state = await this.adapter.ensureServe();
-    await this.adapter.sendPrompt(state, session.vendorSessionId, text);
-    return true;
+      .flatMap((project) => readSessions(this.summaryFile(project.id))
+        .map((row) => ({ row, projectId: project.id })))
+      .find(({ row }) => row.id === sessionId && row.status === 'running' && row.vendorSessionId);
+    if (!session) return false;
+    const worktree = this.registry.worktrees.list(session.projectId)
+      .find((candidate) => candidate.id === session.row.worktreeId);
+    if (!worktree) return false;
+    const persona = this.registry.personas.get(session.row.personaId);
+    const title = `Chat with ${persona?.role ?? session.row.personaId}`;
+    return this.promptRunningSession(session.projectId, session.row, worktree, text, title);
   }
 
   masterLocked(worktreeId: string): boolean {
@@ -1557,6 +1561,7 @@ export class SessionSupervisor {
   /** A busy agent reads the mail itself; an idle one gets the short prompt. */
   private async promptRunningSession(
     projectId: string, session: SessionSummary, worktree: { path: string; branch: string | null },
+    prompt = WAKE_PROMPT, taskTitle = `Mail wake for ${session.personaId}`,
   ): Promise<boolean> {
     const { vendorSessionId, worktreeId, personaId } = session;
     if (!vendorSessionId) return false;
@@ -1600,7 +1605,7 @@ export class SessionSupervisor {
         const scope = ['**/*'];
         assertScopeAvailable(storeDir, scope, undefined, worktreeId);
         createTask(storeDir, {
-          id: taskId, projectId, title: `Mail wake for ${personaId}`, scope,
+          id: taskId, projectId, title: taskTitle, scope,
           assignee: personaId, status: 'in_progress', worktreeId,
           branch: worktree.branch, createdAt: new Date().toISOString(),
         });
@@ -1608,7 +1613,7 @@ export class SessionSupervisor {
         attachSessionTask(summaryFile, session.id, taskId);
       }
       this.worktreeLocks.set(worktreeId, lock);
-      await this.adapter.sendPrompt(state, vendorSessionId, WAKE_PROMPT);
+      await this.adapter.sendPrompt(state, vendorSessionId, prompt);
     } catch {
       const currentLock = this.worktreeLocks.get(worktreeId);
       if (currentLock === lock) {
