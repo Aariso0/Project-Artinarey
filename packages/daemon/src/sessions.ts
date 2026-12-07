@@ -194,6 +194,8 @@ export class SessionSupervisor {
   private readonly stoppingSessions = new Set<string>();
   /** Prompts already handed to the vendor; a stop drains them before interrupting. */
   private readonly deliveringPrompts = new Map<string, Set<Promise<unknown>>>();
+  /** One admission at a time per session, shared by Chat requests and wakes. */
+  private readonly admissions = new Map<string, Promise<void>>();
   /** Launches that reached their reservation but have not recorded a summary yet. */
   private readonly launching = new Set<string>();
   /** Launches a stop or removal asked to abandon after their current await. */
@@ -1616,6 +1618,22 @@ export class SessionSupervisor {
     return 'started';
   }
 
+  /** One in-flight delivery per session; a second caller waits, then re-checks. */
+  private async acquireAdmission(sessionId: string): Promise<() => void> {
+    let pending = this.admissions.get(sessionId);
+    while (pending) {
+      await pending;
+      pending = this.admissions.get(sessionId);
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    this.admissions.set(sessionId, gate);
+    return () => {
+      if (this.admissions.get(sessionId) === gate) this.admissions.delete(sessionId);
+      release();
+    };
+  }
+
   /** A busy agent reads the mail itself; an idle one gets the short prompt. */
   private async promptRunningSession(
     projectId: string, session: SessionSummary, worktree: { path: string; branch: string | null },
@@ -1624,87 +1642,93 @@ export class SessionSupervisor {
     const { vendorSessionId, worktreeId, personaId } = session;
     if (!vendorSessionId) return false;
     if (this.stoppingSessions.has(session.id)) return false;
-    const state = await this.adapter.ensureServe();
-    const status = await this.adapter.readSessionStatus(state, vendorSessionId);
-    if (status !== 'idle') return false;
-    const current = this.sessions(projectId).find((row) => row.id === session.id);
-    if (current?.status !== 'running') return false;
-    const previousLock = this.worktreeLocks.get(worktreeId);
-    if (previousLock?.holder && previousLock.sessionId !== session.id) return false;
-    if (this.masterBlocks(projectId, worktreeId, personaId)) return false;
-    const bound = this.registry.bindings.forWorktree(worktreeId);
-    if (bound && bound.id !== personaId) return false;
-
-    const storeDir = this.storeOf(projectId);
-    const summaryFile = this.summaryFile(projectId);
-    const activeTask = readTasks(storeDir).find((task) => task.id === current.chatTaskId
-      && task.status !== 'done');
-    const taskId = activeTask?.id ?? newId();
-    const lock: WorktreeLock = {
-      worktreeId, holder: personaId, sessionId: session.id, taskId,
-      state: 'locked', takenAt: Date.now(), background: previousLock?.background ?? [],
-    };
-    let rollbackBinding: (() => void) | undefined;
+    const releaseAdmission = await this.acquireAdmission(session.id);
     try {
-      if (!bound) {
-        if (this.boundWorktree(personaId)) return false;
-        const target = resolveIdentity(this.registry, worktree.path);
-        if (!target.ok) return false;
-        const previousState = readPersona(storeDir, personaId);
-        rollbackBinding = () => rollbackFailedClaim(
-          this.registry, target.identity, personaId, undefined, previousState, undefined, false,
-        );
-        const claim = claimPersona(this.registry, storeDir, target.identity, {
-          personaId, confirmMove: true,
-        });
-        if (!claim.ok) return false;
-        this.restoredWakeBindings.add(session.id);
-      }
-      if (!activeTask) {
-        const scope = ['**/*'];
-        assertScopeAvailable(storeDir, scope, undefined, worktreeId);
-        createTask(storeDir, {
-          id: taskId, projectId, title: taskTitle, scope,
-          assignee: personaId, status: 'in_progress', worktreeId,
-          branch: worktree.branch, createdAt: new Date().toISOString(),
-        });
-        this.claimShared(storeDir, taskId, DEFAULT_SHARED_FILES);
-        attachSessionTask(summaryFile, session.id, taskId);
-      }
-      this.worktreeLocks.set(worktreeId, lock);
-      if (this.stoppingSessions.has(session.id)) {
-        throw new ArtinareyError('SESSION_STOPPING', 'the session is stopping');
-      }
-      const delivery = this.adapter.sendPrompt(state, vendorSessionId, prompt);
-      this.trackDelivery(session.id, delivery);
+      if (this.stoppingSessions.has(session.id)) return false;
+      const state = await this.adapter.ensureServe();
+      const status = await this.adapter.readSessionStatus(state, vendorSessionId);
+      if (status !== 'idle') return false;
+      const current = this.sessions(projectId).find((row) => row.id === session.id);
+      if (current?.status !== 'running') return false;
+      const previousLock = this.worktreeLocks.get(worktreeId);
+      if (previousLock?.holder && previousLock.sessionId !== session.id) return false;
+      if (this.masterBlocks(projectId, worktreeId, personaId)) return false;
+      const bound = this.registry.bindings.forWorktree(worktreeId);
+      if (bound && bound.id !== personaId) return false;
+
+      const storeDir = this.storeOf(projectId);
+      const summaryFile = this.summaryFile(projectId);
+      const activeTask = readTasks(storeDir).find((task) => task.id === current.chatTaskId
+        && task.status !== 'done');
+      const taskId = activeTask?.id ?? newId();
+      const lock: WorktreeLock = {
+        worktreeId, holder: personaId, sessionId: session.id, taskId,
+        state: 'locked', takenAt: Date.now(), background: previousLock?.background ?? [],
+      };
+      let rollbackBinding: (() => void) | undefined;
       try {
-        await delivery;
-      } finally {
-        this.untrackDelivery(session.id, delivery);
-      }
-    } catch {
-      const currentLock = this.worktreeLocks.get(worktreeId);
-      if (currentLock === lock) {
-        if (previousLock) this.worktreeLocks.set(worktreeId, previousLock);
-        else this.worktreeLocks.delete(worktreeId);
-      }
-      if (!currentLock || currentLock === previousLock || currentLock === lock) {
+        if (!bound) {
+          if (this.boundWorktree(personaId)) return false;
+          const target = resolveIdentity(this.registry, worktree.path);
+          if (!target.ok) return false;
+          const previousState = readPersona(storeDir, personaId);
+          rollbackBinding = () => rollbackFailedClaim(
+            this.registry, target.identity, personaId, undefined, previousState, undefined, false,
+          );
+          const claim = claimPersona(this.registry, storeDir, target.identity, {
+            personaId, confirmMove: true,
+          });
+          if (!claim.ok) return false;
+          this.restoredWakeBindings.add(session.id);
+        }
+        if (!activeTask) {
+          const scope = ['**/*'];
+          assertScopeAvailable(storeDir, scope, undefined, worktreeId);
+          createTask(storeDir, {
+            id: taskId, projectId, title: taskTitle, scope,
+            assignee: personaId, status: 'in_progress', worktreeId,
+            branch: worktree.branch, createdAt: new Date().toISOString(),
+          });
+          this.claimShared(storeDir, taskId, DEFAULT_SHARED_FILES);
+          attachSessionTask(summaryFile, session.id, taskId);
+        }
+        this.worktreeLocks.set(worktreeId, lock);
+        if (this.stoppingSessions.has(session.id)) {
+          throw new ArtinareyError('SESSION_STOPPING', 'the session is stopping');
+        }
+        const delivery = this.adapter.sendPrompt(state, vendorSessionId, prompt);
+        this.trackDelivery(session.id, delivery);
         try {
-          rollbackBinding?.();
-        } catch { /* keep wake queued */ }
-        if (rollbackBinding) this.restoredWakeBindings.delete(session.id);
+          await delivery;
+        } finally {
+          this.untrackDelivery(session.id, delivery);
+        }
+      } catch {
+        const currentLock = this.worktreeLocks.get(worktreeId);
+        if (currentLock === lock) {
+          if (previousLock) this.worktreeLocks.set(worktreeId, previousLock);
+          else this.worktreeLocks.delete(worktreeId);
+        }
+        if (!currentLock || currentLock === previousLock || currentLock === lock) {
+          try {
+            rollbackBinding?.();
+          } catch { /* keep wake queued */ }
+          if (rollbackBinding) this.restoredWakeBindings.delete(session.id);
+        }
+        if (!activeTask) {
+          try {
+            if (currentLock === lock) {
+              attachSessionTask(summaryFile, session.id, current.chatTaskId);
+            }
+            this.settleChatTask(storeDir, projectId, taskId);
+          } catch { /* keep wake queued */ }
+        }
+        return false;
       }
-      if (!activeTask) {
-        try {
-          if (currentLock === lock) {
-            attachSessionTask(summaryFile, session.id, current.chatTaskId);
-          }
-          this.settleChatTask(storeDir, projectId, taskId);
-        } catch { /* keep wake queued */ }
-      }
-      return false;
+      return true;
+    } finally {
+      releaseAdmission();
     }
-    return true;
   }
 
   /** A session younger than one day keeps its context; older ones start fresh. */

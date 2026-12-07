@@ -1535,6 +1535,41 @@ test('a follow-up Chat reacquires the lock, binding and lease before prompting',
   }
 });
 
+test('concurrent follow-ups for one session deliver only one prompt', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
+    const promptsBefore = s.adapter.prompts.length;
+
+    const sendPrompt = s.adapter.sendPrompt.bind(s.adapter);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { entered = resolve; });
+    s.adapter.sendPrompt = async (...args) => {
+      entered();
+      await gate;
+      await sendPrompt(...args);
+      s.adapter.status = 'busy';
+    };
+
+    const first = s.supervisor.sendMessage(started.session.id, 'one');
+    await reached;
+    const second = s.supervisor.sendMessage(started.session.id, 'two');
+    release();
+    assert.equal(await first, true);
+    assert.equal(await second, false);
+    assert.equal(s.adapter.prompts.length, promptsBefore + 1);
+    assert.equal(s.adapter.prompts.at(-1)?.text, 'one');
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a follow-up Chat refuses a session that is not confirmed idle without prompting', async () => {
   const s = setup(2);
   try {
