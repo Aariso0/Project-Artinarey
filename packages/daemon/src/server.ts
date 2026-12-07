@@ -169,9 +169,13 @@ export async function handleSupervisorRequest(
         if (!projectId || !worktreeId || !sessionId) {
           throw new Error('session_idle needs projectId, worktreeId and sessionId');
         }
-        const background = Array.isArray(params.background)
-          ? params.background.filter((value): value is string => typeof value === 'string')
-          : [];
+        const rawBackground = params.background;
+        if (rawBackground !== undefined
+            && (!Array.isArray(rawBackground)
+              || rawBackground.some((value) => typeof value !== 'string'))) {
+          throw new Error('session_idle background must be an array of session ids');
+        }
+        const background = rawBackground === undefined ? [] : rawBackground as string[];
         return {
           id: request.id, ok: true,
           result: {

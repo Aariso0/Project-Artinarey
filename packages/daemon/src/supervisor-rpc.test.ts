@@ -168,6 +168,45 @@ test('evaluate_permission requires project, worktree and session and forwards re
   });
 });
 
+test('session_idle rejects an invalid background list and forwards a string list', async () => {
+  const seen: string[][] = [];
+  const ctx = context({
+    sessionIdle: async (
+      _projectId: string, _worktreeId: string, _sessionId: string, background: string[],
+    ) => {
+      seen.push(background);
+      return background.length === 0;
+    },
+  });
+  const base = { projectId: 'p', worktreeId: 'wt', sessionId: 's1' };
+  for (const background of [[42], 'child-1', { id: 'child-1' }, [null]]) {
+    const response = await handleSupervisorRequest({
+      id: 'bad', method: 'session_idle', params: { ...base, background },
+    }, ctx);
+    assert.equal(response.ok, false, JSON.stringify(background));
+    if (!response.ok) assert.equal(response.error.code, 'INVALID_INPUT', JSON.stringify(background));
+  }
+  assert.deepEqual(seen, [], 'a rejected report never reaches the supervisor');
+
+  const empty = await handleSupervisorRequest({
+    id: '1', method: 'session_idle', params: { ...base, background: [] },
+  }, ctx);
+  assert.equal(empty.ok, true);
+  if (empty.ok) assert.equal((empty.result as { released: boolean }).released, true);
+
+  const omitted = await handleSupervisorRequest({
+    id: '2', method: 'session_idle', params: base,
+  }, ctx);
+  assert.equal(omitted.ok, true);
+
+  const busy = await handleSupervisorRequest({
+    id: '3', method: 'session_idle', params: { ...base, background: ['child-1'] },
+  }, ctx);
+  assert.equal(busy.ok, true);
+  if (busy.ok) assert.equal((busy.result as { released: boolean }).released, false);
+  assert.deepEqual(seen, [[], [], ['child-1']]);
+});
+
 test('an unknown supervisor method is NOT_FOUND with a typed error', async () => {
   const response = await handleSupervisorRequest(
     { id: '1', method: 'nope' },
