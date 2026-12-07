@@ -235,6 +235,27 @@ test('readMessages and readSessionStatus read the vendor session over REST', asy
   }
 });
 
+test('an invalid child list is a store failure and a valid empty list has no busy children', async () => {
+  const s = setup();
+  try {
+    let childList: unknown = { data: {} };
+    const { fetchImpl } = fakeFetch(() => ({ ok: true, status: 200, body: childList }));
+    const serve = new OpencodeAdapter({
+      stateFile: s.stateFile, logDir: s.logDir, fetchImpl,
+    });
+    const state: ServeState = {
+      pid: process.pid, port: 45681, password: 'secret', startedAt: 'now',
+    };
+
+    await assert.rejects(serve.readBusyChildren(state, 'parent'), (err: unknown) =>
+      err instanceof ArtinareyError && err.code === 'STORE_OFFLINE');
+    childList = [];
+    assert.deepEqual(await serve.readBusyChildren(state, 'parent'), []);
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
 function fetchCalls(calls: Call[], suffix: string): Call[] {
   return calls.filter((call) => call.url.endsWith(suffix));
 }

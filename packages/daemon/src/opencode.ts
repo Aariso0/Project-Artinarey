@@ -309,7 +309,9 @@ export class OpencodeAdapter {
     const result = await this.request(
       state, `/api/session?parentID=${encodeURIComponent(sessionId)}`, 'GET',
     );
-    if (!Array.isArray(result)) return [];
+    if (!Array.isArray(result)) {
+      throw new ArtinareyError('STORE_OFFLINE', 'opencode returned no child session list');
+    }
     return result
       .filter((child) => {
         const status = (child as { status?: unknown }).status;
