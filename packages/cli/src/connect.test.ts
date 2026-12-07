@@ -651,15 +651,22 @@ test('project remove and delete stop running daemon sessions first and refuse wh
   const { env, registry, project } = seededRepo(dir);
   const paths = resolveXdgPaths(env);
   const stopped: string[] = [];
+  const events: string[] = [];
   let stopResult = true;
   const server = createRpcServer(paths.socketPath, undefined, {
     registry,
     paths,
     supervisor: {
-      sessions: () => [
-        { id: 'running', status: 'running' },
-        { id: 'ended', status: 'ended' },
-      ],
+      cancelLaunches: (projectId: string, worktreeId?: string) => {
+        events.push(`cancel:${projectId}:${worktreeId ?? ''}`);
+      },
+      sessions: () => {
+        events.push('sessions');
+        return [
+          { id: 'running', status: 'running' },
+          { id: 'ended', status: 'ended' },
+        ];
+      },
       stopSession: async (id: string) => { stopped.push(id); return stopResult; },
     },
   } as unknown as RpcContext, undefined, loadOrCreateOperatorToken(paths));
@@ -670,12 +677,17 @@ test('project remove and delete stop running daemon sessions first and refuse wh
     assert.equal(refused.code, 1);
     assert.match(refused.err, /session did not stop: running/);
     assert.equal(registry.projects.list().length, 1);
+    assert.deepEqual(events, [`cancel:${project.id}:`, 'sessions'],
+      'launches cancel before the stop loop lists sessions');
 
     stopResult = true;
     stopped.length = 0;
+    events.length = 0;
     const removed = await captureMain(['project', 'remove', project.id], env, dir);
     assert.equal(removed.code, 0, removed.err);
     assert.deepEqual(stopped, ['running']);
+    assert.deepEqual(events, [`cancel:${project.id}:`, 'sessions'],
+      'launches cancel before the stop loop lists sessions');
     assert.deepEqual(registry.projects.list(), []);
   } finally {
     await server.close();

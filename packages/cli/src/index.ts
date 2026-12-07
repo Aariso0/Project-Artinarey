@@ -83,6 +83,8 @@ async function stopProjectSessions(
   paths: ReturnType<typeof resolveXdgPaths>, projectId: string,
 ): Promise<void> {
   if (!(await daemonStatus(paths))) return;
+  const cancelled = await callDaemon(paths, 'cancel_launches', { projectId });
+  if (!cancelled.ok) throw new ArtinareyError('STORE_OFFLINE', cancelled.error.message);
   const listed = await callDaemon(paths, 'sessions', { projectId });
   if (!listed.ok) throw new ArtinareyError('STORE_OFFLINE', listed.error.message);
   const sessions = (listed.result as { sessions?: Array<{ id: string; status: string }> }).sessions ?? [];
