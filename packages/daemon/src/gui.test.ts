@@ -661,6 +661,8 @@ function supervisorCtx(s: Fixture, overrides: Record<string, unknown> = {}): Rpc
     sessions: () => [],
     stopSession: async () => true,
     cancelLaunches: () => {},
+    holdRemoval: () => {},
+    releaseRemoval: async () => {},
     sendMessage: async () => false,
     ...overrides,
   };

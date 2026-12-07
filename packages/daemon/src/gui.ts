@@ -368,6 +368,20 @@ function sessionsOf(
     ?? readSessions(sessionLogFile(ctx.paths.cacheRoot, projectId));
 }
 
+async function withRemovalGuard(
+  ctx: RpcContext,
+  projectId: string,
+  worktreeId: string | undefined,
+  action: () => Promise<RpcResponse>,
+): Promise<RpcResponse> {
+  ctx.supervisor?.holdRemoval(projectId, worktreeId);
+  try {
+    return await action();
+  } finally {
+    await ctx.supervisor?.releaseRemoval(projectId, worktreeId);
+  }
+}
+
 async function stopRunningSessions(
   ctx: RpcContext, projectId: string, worktreeId?: string,
 ): Promise<void> {
@@ -747,22 +761,24 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const homed = ctx.registry.personas.list(project.id)
           .filter((p) => readPersona(project.storeDir, p.id).home_worktree_id === worktreeId)
           .map((p) => p.id);
-        await stopRunningSessions(ctx, project.id, worktreeId);
-        detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
-        try {
-          return ok(request.id, unregisterWorktree(ctx.registry, project.id, worktreeId));
-        } catch (err) {
-          for (const personaId of homed) {
-            try {
-              const state = readPersona(project.storeDir, personaId);
-              writePersona(project.storeDir, personaId, { ...state, home_worktree_id: worktreeId });
-            } catch { /* best effort */ }
+        return await withRemovalGuard(ctx, project.id, worktreeId, async () => {
+          await stopRunningSessions(ctx, project.id, worktreeId);
+          detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
+          try {
+            return ok(request.id, unregisterWorktree(ctx.registry, project.id, worktreeId));
+          } catch (err) {
+            for (const personaId of homed) {
+              try {
+                const state = readPersona(project.storeDir, personaId);
+                writePersona(project.storeDir, personaId, { ...state, home_worktree_id: worktreeId });
+              } catch { /* best effort */ }
+            }
+            if (bound && !ctx.registry.bindings.forWorktree(worktreeId)) {
+              try { ctx.registry.bindings.bind(bound.id, worktreeId); } catch { /* best effort */ }
+            }
+            throw err;
           }
-          if (bound && !ctx.registry.bindings.forWorktree(worktreeId)) {
-            try { ctx.registry.bindings.bind(bound.id, worktreeId); } catch { /* best effort */ }
-          }
-          throw err;
-        }
+        });
       }
       case 'gui.deleteWorktree': {
         const project = knownProject(ctx, params.projectId);
@@ -772,32 +788,38 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const homed = ctx.registry.personas.list(project.id)
           .filter((p) => readPersona(project.storeDir, p.id).home_worktree_id === worktreeId)
           .map((p) => p.id);
-        await stopRunningSessions(ctx, project.id, worktreeId);
-        detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
-        try {
-          return ok(request.id, removeWorktree(ctx.registry, project.id, worktreeId));
-        } catch (err) {
-          for (const personaId of homed) {
-            try {
-              const state = readPersona(project.storeDir, personaId);
-              writePersona(project.storeDir, personaId, { ...state, home_worktree_id: worktreeId });
-            } catch { /* best effort */ }
+        return await withRemovalGuard(ctx, project.id, worktreeId, async () => {
+          await stopRunningSessions(ctx, project.id, worktreeId);
+          detachWorktreePersonas(ctx.registry, project.storeDir, project.id, worktreeId);
+          try {
+            return ok(request.id, removeWorktree(ctx.registry, project.id, worktreeId));
+          } catch (err) {
+            for (const personaId of homed) {
+              try {
+                const state = readPersona(project.storeDir, personaId);
+                writePersona(project.storeDir, personaId, { ...state, home_worktree_id: worktreeId });
+              } catch { /* best effort */ }
+            }
+            if (bound && !ctx.registry.bindings.forWorktree(worktreeId)) {
+              try { ctx.registry.bindings.bind(bound.id, worktreeId); } catch { /* best effort */ }
+            }
+            throw err;
           }
-          if (bound && !ctx.registry.bindings.forWorktree(worktreeId)) {
-            try { ctx.registry.bindings.bind(bound.id, worktreeId); } catch { /* best effort */ }
-          }
-          throw err;
-        }
+        });
       }
       case 'gui.removeProject': {
         const project = knownProject(ctx, params.projectId);
-        await stopRunningSessions(ctx, project.id);
-        return ok(request.id, unregisterProject(ctx.registry, project.id));
+        return await withRemovalGuard(ctx, project.id, undefined, async () => {
+          await stopRunningSessions(ctx, project.id);
+          return ok(request.id, unregisterProject(ctx.registry, project.id));
+        });
       }
       case 'gui.deleteProject': {
         const project = knownProject(ctx, params.projectId);
-        await stopRunningSessions(ctx, project.id);
-        return ok(request.id, deleteProject(ctx.registry, project.id));
+        return await withRemovalGuard(ctx, project.id, undefined, async () => {
+          await stopRunningSessions(ctx, project.id);
+          return ok(request.id, deleteProject(ctx.registry, project.id));
+        });
       }
       case 'gui.setHomeWorktree': {
         const project = knownProject(ctx, params.projectId);

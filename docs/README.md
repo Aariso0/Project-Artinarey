@@ -36,3 +36,4 @@
 - [0028-background-lock-through-fallback-poll.md](decisions/0028-background-lock-through-fallback-poll.md)
 - [0029-follow-up-ownership-after-uncertain-delivery.md](decisions/0029-follow-up-ownership-after-uncertain-delivery.md)
 - [0030-removal-refuses-live-sessions.md](decisions/0030-removal-refuses-live-sessions.md)
+- [0031-removal-holds-start-guard.md](decisions/0031-removal-holds-start-guard.md)

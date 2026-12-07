@@ -163,6 +163,35 @@ test('a busy worktree queues the wake and the next persona starts when it frees'
   }
 });
 
+test('a removal guard keeps a stop from starting the queued replacement', async () => {
+  const s = setup();
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    const mailId = await sendWakeMail(s, 'developer A', 'tester A', newId());
+    await s.supervisor.notifyMail(s.project.id, mailId);
+    assert.equal(s.supervisor.queue(s.project.id).length, 1);
+
+    s.supervisor.holdRemoval(s.project.id, s.worktreeId);
+    assert.equal(await s.supervisor.hardStopSession(started.session.id), true);
+    assert.equal(s.supervisor.queue(s.project.id).length, 1, 'the queued replacement waits');
+    assert.equal(s.adapter.sessions.length, 1, 'no replacement vendor session starts');
+    assert.equal(s.adapter.prompts.length, 1, 'no replacement prompt is sent');
+
+    const blocked = await s.supervisor.startForUser(s.project.id, s.second, 'hello');
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) assert.equal(blocked.code, 'DIRECTORY_BUSY');
+
+    await s.supervisor.releaseRemoval(s.project.id, s.worktreeId);
+    assert.equal(s.supervisor.queue(s.project.id).length, 0, 'release resumes the queue');
+    assert.equal(s.adapter.prompts.length, 2);
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, s.second);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a wake does not replace a session whose interrupt cannot be confirmed', async () => {
   const s = setup();
   try {

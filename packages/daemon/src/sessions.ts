@@ -204,6 +204,9 @@ export class SessionSupervisor {
   /** Sessions whose already-released binding can never be released a second time. */
   private readonly consumedBindings = new Set<string>();
   private readonly chatSettlementRetries = new Set<string>();
+  /** Scopes a removal is deleting; no new start may enter them until it finishes. */
+  private readonly guardedProjects = new Set<string>();
+  private readonly guardedWorktrees = new Set<string>();
   /** Worktrees waiting for their holder; one session tree at a time. */
   private readonly worktreeLocks = new Map<string, WorktreeLock>();
   private readonly wakeQueue = new WakeQueue();
@@ -257,6 +260,31 @@ export class SessionSupervisor {
 
   private launchCancelled(projectId: string, worktreeId: string): boolean {
     return this.cancelledLaunches.has(launchKey(projectId, worktreeId));
+  }
+
+  /** A removal holds its target scope so a stop cannot start a replacement there. */
+  holdRemoval(projectId: string, worktreeId?: string): void {
+    if (worktreeId) this.guardedWorktrees.add(worktreeId);
+    else this.guardedProjects.add(projectId);
+  }
+
+  /** The removal finished: clear the guard and let eligible queued work resume. */
+  async releaseRemoval(projectId: string, worktreeId?: string): Promise<void> {
+    if (worktreeId) this.guardedWorktrees.delete(worktreeId);
+    else this.guardedProjects.delete(projectId);
+    if (!this.registry.projects.get(projectId)) return;
+    const worktrees = worktreeId
+      ? [worktreeId]
+      : this.registry.worktrees.list(projectId).map((worktree) => worktree.id);
+    for (const id of worktrees) {
+      if (this.removalGuarded(projectId, id)) continue;
+      if (this.wakeQueue.forWorktree(id).length === 0) continue;
+      await this.processQueue(id);
+    }
+  }
+
+  private removalGuarded(projectId: string, worktreeId: string): boolean {
+    return this.guardedProjects.has(projectId) || this.guardedWorktrees.has(worktreeId);
   }
 
   private finishLaunch(projectId: string, worktreeId: string): void {
@@ -749,6 +777,9 @@ export class SessionSupervisor {
     }
     const worktree = worktrees.find((wt) => wt.id === targetHome);
     if (!worktree) return fail('NOT_FOUND', 'the persona home worktree is not registered');
+    if (this.removalGuarded(projectId, worktree.id)) {
+      return fail('DIRECTORY_BUSY', `${worktree.path} is being removed`);
+    }
     if (this.masterBlocks(projectId, worktree.id, personaId)) {
       return fail('DIRECTORY_BUSY',
         `${worktree.path} is locked by the user; unlock it before starting ${persona.name}`);
@@ -878,6 +909,9 @@ export class SessionSupervisor {
         ?? worktrees.find((wt) => wt.branch === task.branch)
         ?? worktrees.find((wt) => wt.id === caller.worktreeId));
     if (!worktree) return fail('NOT_FOUND', 'task has no registered worktree');
+    if (this.removalGuarded(caller.projectId, worktree.id)) {
+      return fail('DIRECTORY_BUSY', `${worktree.path} is being removed`);
+    }
     if (input.worktree_id) {
       if (task.worktreeId && worktree.id !== task.worktreeId) {
         return fail('INVALID_INPUT', 'explicit worktree does not match the task lease');
@@ -1563,6 +1597,7 @@ export class SessionSupervisor {
     const worktree = this.registry.worktrees.list(projectId)
       .find((candidate) => candidate.id === entry.worktreeId);
     if (!worktree) return 'dropped';
+    if (this.removalGuarded(projectId, worktree.id)) return 'retry';
     if (this.masterBlocks(projectId, worktree.id, persona.id)) return 'retry';
     const lock = this.lockOf(worktree.id);
     if (lock.pendingSettlement) return 'retry';
