@@ -619,6 +619,11 @@ export function removeWorktree(registry: Registry, projectId: string, id: string
   if (registry.bindings.forWorktree(id)) {
     throw new ArtinareyError('INVALID_INPUT', `worktree is bound to a persona: ${id}`);
   }
+  if (registry.sessions.list(projectId).some(
+    (session) => session.worktreeId === id && !session.endedAt,
+  )) {
+    throw new ArtinareyError('DIRECTORY_BUSY', `worktree has a live session: ${id}`);
+  }
   const owned: OwnedEnv = new Map();
   for (const entry of readMarker(worktree.path)?.generated_env ?? []) {
     // The marker is user-writable data, never a source of arbitrary paths.
@@ -688,6 +693,11 @@ export function unregisterWorktree(
   if (!worktree) throw new ArtinareyError('NOT_FOUND', `unknown worktree: ${id}`);
   if (registry.bindings.forWorktree(id)) {
     throw new ArtinareyError('INVALID_INPUT', `worktree is bound to a persona: ${id}`);
+  }
+  if (registry.sessions.list(projectId).some(
+    (session) => session.worktreeId === id && !session.endedAt,
+  )) {
+    throw new ArtinareyError('DIRECTORY_BUSY', `worktree has a live session: ${id}`);
   }
   const project = registry.projects.get(projectId);
   const sessionsRemoved = registry.sessions.list(projectId)

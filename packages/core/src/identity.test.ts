@@ -342,6 +342,27 @@ test('release and force release free the binding and mark the persona idle', () 
   s.registry.close();
 });
 
+test('force release refuses a worktree with a live session', () => {
+  const s = setup();
+  const a = createPersona(s.registry, s.storeDir, s.project.id, 'dev-live', 'A');
+  const identity = resolveIdentity(s.registry, join(s.root, 'wt1'));
+  assert.equal(identity.ok, true);
+  if (!identity.ok) return;
+  assert.equal(claimPersona(s.registry, s.storeDir, identity.identity, { personaId: a }).ok, true);
+  s.registry.sessions.append({
+    projectId: s.project.id, worktreeId: s.wt1, personaId: a,
+    vendor: 'opencode', startedAt: new Date().toISOString(),
+  });
+
+  assert.throws(() => releaseWorktreeForce(s.registry, s.storeDir, s.wt1), (err: unknown) => {
+    assert.ok(err instanceof ArtinareyError);
+    assert.equal(err.code, 'DIRECTORY_BUSY');
+    return true;
+  });
+  assert.equal(s.registry.bindings.forWorktree(s.wt1)?.id, a);
+  s.registry.close();
+});
+
 test('rehomePersona writes the new home worktree and one persona_rehome audit line', () => {
   const s = setup();
   const dev = createPersona(s.registry, s.storeDir, s.project.id, 'dev-auth', 'Dev');

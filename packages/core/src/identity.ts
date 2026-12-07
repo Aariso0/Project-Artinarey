@@ -507,6 +507,13 @@ export function releaseWorktreeForce(
 ): boolean {
   const bound = registry.bindings.forWorktree(worktreeId);
   if (!bound) return false;
+  const owner = registry.projects.list().find((project) =>
+    registry.worktrees.list(project.id).some((worktree) => worktree.id === worktreeId));
+  if (owner && registry.sessions.list(owner.id).some(
+    (session) => session.worktreeId === worktreeId && !session.endedAt,
+  )) {
+    throw new ArtinareyError('DIRECTORY_BUSY', `worktree has a live session: ${worktreeId}`);
+  }
   const boundPath = registry.projects.list()
     .flatMap((project) => registry.worktrees.list(project.id))
     .find((worktree) => worktree.id === worktreeId)?.path;
