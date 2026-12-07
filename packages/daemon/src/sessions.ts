@@ -199,6 +199,8 @@ export class SessionSupervisor {
   /** Launches a stop or removal asked to abandon after their current await. */
   private readonly cancelledLaunches = new Set<string>();
   private readonly restoredWakeBindings = new Set<string>();
+  /** Sessions whose already-released binding can never be released a second time. */
+  private readonly consumedBindings = new Set<string>();
   private readonly chatSettlementRetries = new Set<string>();
   /** Worktrees waiting for their holder; one session tree at a time. */
   private readonly worktreeLocks = new Map<string, WorktreeLock>();
@@ -1797,6 +1799,7 @@ export class SessionSupervisor {
     const personaId = session.personaId;
     const worktreeId = session.worktreeId;
     if (!personaId || !worktreeId) return;
+    if (this.consumedBindings.has(sessionId)) return;
     if (this.reservedPersonas.has(personaId)) return;
     const rows = this.registry.sessions.list(session.projectId)
       .filter((row) => row.worktreeId === worktreeId && row.personaId === personaId);
@@ -1806,9 +1809,13 @@ export class SessionSupervisor {
     if (rows.some((row) => row.id !== sessionId && !row.endedAt)) return;
     this.restoredWakeBindings.delete(sessionId);
     const bound = this.registry.bindings.forWorktree(worktreeId);
-    if (!bound || bound.id !== personaId) return;
+    if (!bound || bound.id !== personaId) {
+      this.consumedBindings.add(sessionId);
+      return;
+    }
     try {
       releasePersona(this.registry, this.storeOf(session.projectId), personaId);
+      this.consumedBindings.add(sessionId);
     } catch {
       // A failed release must not fail the stop; the worktree guard still protects it.
     }

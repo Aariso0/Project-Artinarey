@@ -1588,6 +1588,29 @@ test('a stop waits for a prompt already in flight and refuses a later follow-up'
   }
 });
 
+test('a stopped session never releases a binding claimed after its own was released', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
+
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, s.worktreeIds[1]!, started.vendorSessionId,
+    ), true);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+
+    s.registry.bindings.bind(s.devs[0]!, s.worktreeIds[1]!);
+    assert.equal(await s.supervisor.stopSession(started.session.id), true);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0],
+      'the later binding belongs to another lifetime');
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a confirmed stop frees the held persona even when the task journal is unavailable', async () => {
   const s = setup(2);
   try {
