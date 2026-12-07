@@ -1242,8 +1242,8 @@ export class SessionSupervisor {
     const pending = this.pendingWakes(projectId).filter((wake) => wake.personaId === personaId);
     const first = pending[0];
     if (!first) return fail('NOT_FOUND', `no pending mail for ${persona.name}`);
-    const worktreeId = first.worktreeId
-      ?? readPersona(storeDir, personaId).home_worktree_id;
+    const worktreeId = readPersona(storeDir, personaId).home_worktree_id
+      ?? first.worktreeId;
     if (!worktreeId) return fail('NOT_FOUND', `no worktree for ${persona.name}`);
     const entry = this.wakeQueue.enqueue({
       projectId, worktreeId, personaId, mailId: first.mailId, createdAt: first.createdAt,

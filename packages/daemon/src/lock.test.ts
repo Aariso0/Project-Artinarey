@@ -376,6 +376,37 @@ test('an ordinary stop keeps the session reusable and a hard stop ends it', asyn
   }
 });
 
+test('a pending wake starts in the recipient home, not the mail worktree', async () => {
+  const s = setup();
+  const secondPath = join(s.root, 'wt-second');
+  mkdirSync(secondPath, { recursive: true });
+  const secondWorktree = newId();
+  s.registry.worktrees.upsert({
+    id: secondWorktree, projectId: s.project.id, path: secondPath, branch: null,
+  });
+  writeMarker(secondPath, s.project.id, secondWorktree);
+  rehomePersona(s.registry, s.project.storeDir, s.second, secondWorktree);
+  try {
+    const record = await sendMail(s.project.storeDir, {
+      id: newId(), from: 'developer A', to: ['tester A'], subject: 'Review the gate',
+      kind: 'task', action: 'review the gate', body: 'Please review the change.',
+      worktree: s.worktreeId,
+    }, mailContext(s, 'developer A'));
+    buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+    const pending = s.supervisor.pendingWakes(s.project.id);
+    assert.equal(pending[0]?.worktreeId, s.worktreeId);
+
+    const started = await s.supervisor.startPendingWake(s.project.id, s.second);
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (started.ok) assert.equal(started.session.worktreeId, secondWorktree);
+    assert.equal(s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === secondWorktree)?.holder, s.second);
+    assert.equal(record.worktree, s.worktreeId);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('the pending list shows wake-eligible mail and starts one on request', async () => {
   const s = setup();
   try {
