@@ -315,13 +315,15 @@ export class OpencodeAdapter {
     if (!Array.isArray(result)) {
       throw new ArtinareyError('STORE_OFFLINE', 'opencode returned no child session list');
     }
+    if (result.length === 0) return [];
+    const active = await this.request(state, '/api/session/active', 'GET');
+    if (!active || typeof active !== 'object' || Array.isArray(active)) {
+      throw new ArtinareyError('STORE_OFFLINE', 'opencode returned no activity map');
+    }
+    const activity = active as Record<string, { type?: unknown }>;
     return result
-      .filter((child) => {
-        const status = (child as { status?: unknown }).status;
-        return status === 'busy' || status === 'retry';
-      })
       .map((child) => String((child as { id?: unknown }).id ?? ''))
-      .filter(Boolean);
+      .filter((id) => id !== '' && activity[id] !== undefined);
   }
 
   async sendPrompt(state: ServeState, sessionId: string, text: string, id?: string): Promise<void> {

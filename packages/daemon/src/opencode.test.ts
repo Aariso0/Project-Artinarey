@@ -257,6 +257,29 @@ test('an invalid child list is a store failure and a valid empty list has no bus
   }
 });
 
+test('child busy state comes from the activity map, not a status field', async () => {
+  const s = setup();
+  try {
+    const { fetchImpl } = fakeFetch((call) => ({
+      ok: true,
+      status: 200,
+      body: call.url.includes('parentID=')
+        ? [{ id: 'child-1' }, { id: 'child-2' }, { id: 'child-3' }]
+        : { data: { 'child-1': { type: 'running' }, 'child-3': { type: 'retry' } } },
+    }));
+    const serve = new OpencodeAdapter({
+      stateFile: s.stateFile, logDir: s.logDir, fetchImpl,
+    });
+    const state: ServeState = {
+      pid: process.pid, port: 45682, password: 'secret', startedAt: 'now',
+    };
+
+    assert.deepEqual(await serve.readBusyChildren(state, 'parent'), ['child-1', 'child-3']);
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
 function fetchCalls(calls: Call[], suffix: string): Call[] {
   return calls.filter((call) => call.url.endsWith(suffix));
 }
