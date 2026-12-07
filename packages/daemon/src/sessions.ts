@@ -1682,6 +1682,7 @@ export class SessionSupervisor {
         state: 'locked', takenAt: Date.now(), background: previousLock?.background ?? [],
       };
       let rollbackBinding: (() => void) | undefined;
+      let dispatched = false;
       try {
         if (!bound) {
           if (this.boundWorktree(personaId)) return false;
@@ -1713,6 +1714,7 @@ export class SessionSupervisor {
           throw new ArtinareyError('SESSION_STOPPING', 'the session is stopping');
         }
         const delivery = this.adapter.sendPrompt(state, vendorSessionId, prompt);
+        dispatched = true;
         this.trackDelivery(session.id, delivery);
         try {
           await delivery;
@@ -1720,6 +1722,11 @@ export class SessionSupervisor {
           this.untrackDelivery(session.id, delivery);
         }
       } catch {
+        if (dispatched) {
+          // The prompt may already run; keep the lock, binding and lease until a
+          // stop or the idle path confirms execution ended.
+          return true;
+        }
         const currentLock = this.worktreeLocks.get(worktreeId);
         if (currentLock === lock) {
           if (previousLock) this.worktreeLocks.set(worktreeId, previousLock);

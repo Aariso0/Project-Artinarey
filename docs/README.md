@@ -34,3 +34,4 @@
 - [0026-chat-persona-id.md](decisions/0026-chat-persona-id.md)
 - [0027-native-allowlist-derived-from-frontend.md](decisions/0027-native-allowlist-derived-from-frontend.md)
 - [0028-background-lock-through-fallback-poll.md](decisions/0028-background-lock-through-fallback-poll.md)
+- [0029-follow-up-ownership-after-uncertain-delivery.md](decisions/0029-follow-up-ownership-after-uncertain-delivery.md)

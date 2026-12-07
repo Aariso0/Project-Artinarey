@@ -1535,6 +1535,32 @@ test('a follow-up Chat reacquires the lock, binding and lease before prompting',
   }
 });
 
+test('an uncertain follow-up delivery keeps its lock, binding and lease', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
+
+    s.adapter.sendPrompt = async () => { throw new Error('response lost'); };
+    assert.equal(await s.supervisor.sendMessage(started.session.id, 'follow up'), true);
+
+    const lock = s.supervisor.locks(s.project.id)
+      .find((candidate) => candidate.worktreeId === s.worktreeIds[1]!);
+    assert.equal(lock?.holder, s.devs[0]);
+    assert.equal(lock?.sessionId, started.session.id);
+    assert.ok(lock?.taskId);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === lock?.taskId)?.status,
+      'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), lock?.taskId);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('concurrent follow-ups for one session deliver only one prompt', async () => {
   const s = setup(2);
   try {
