@@ -803,7 +803,7 @@ export function AppView({
       return false;
     }
     const persona = snapshots.agents.find((agent) => agent.id === personaId);
-    const label = persona?.role || personaId;
+    const label = persona?.name || personaId;
     const confirmedRestart = async () => {
       const result = await startChatSession(projectId, personaId, true);
       if (result !== 'ok') throw { code: 'NEEDS_CONFIRMATION', message: 'Session still busy; confirm restart again.' };
@@ -814,6 +814,11 @@ export function AppView({
       }
       const result = await startChatSession(projectId, personaId, false);
       if (result === 'ok') return true;
+      if (chatSelection.current.projectId !== projectId
+          || chatSelection.current.personaId !== personaId) {
+        onNotice('The Chat target changed; start the new session again for the selected persona.');
+        return false;
+      }
       return requestConfirmation('chat-restart', label, confirmedRestart, 'New session started.');
     } catch (err) {
       onActionError(typedError(err));

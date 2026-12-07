@@ -816,6 +816,9 @@ test('Chat polls the real thread and confirms a busy restart', () => {
   assert.match(source, /api\.chatNewSession\(id, personaId, confirm\)/);
   assert.match(source, /'chat-restart', label/);
   assert.match(source, /'NEEDS_CONFIRMATION'/);
+  assert.match(source, /chatSelection\.current\.projectId !== projectId/);
+  assert.match(source, /chatSelection\.current\.personaId !== personaId/);
+  assert.match(source, /persona\?\.name \|\| personaId/);
 });
 
 test('ChatView remounts per project so an unsent draft cannot cross projects', () => {
