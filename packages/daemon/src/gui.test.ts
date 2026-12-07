@@ -529,6 +529,40 @@ test('removeWorktree releases a bound persona and unassigns its home', async (t)
   assert.equal(readPersona(s.project.storeDir, devId!).home_worktree_id, secondId);
 });
 
+test('a failed worktree delete keeps a rehome made while the stop ran', async (t) => {
+  const s = setup();
+  track(t, s);
+  mkdirSync(s.project.storeDir, { recursive: true });
+  const devId = s.personaIds[1]!;
+  const [firstId, secondId] = [s.worktreeIds[0]!, s.worktreeIds[1]!];
+  writePersona(s.project.storeDir, devId, {
+    ...readPersona(s.project.storeDir, devId), home_worktree_id: secondId,
+  });
+  seedRunningSession(s, devId, secondId);
+  let rows = readSessions(sessionLogFile(s.paths.cacheRoot, s.project.id));
+  const supervisor = supervisorCtx(s, {
+    sessions: () => rows,
+    hardStopSession: async () => {
+      writePersona(s.project.storeDir, devId, {
+        ...readPersona(s.project.storeDir, devId), home_worktree_id: firstId,
+      });
+      rows = [];
+      return true;
+    },
+  });
+
+  const response = await handleGuiRequest({
+    id: '1', method: 'gui.deleteWorktree',
+    params: { projectId: s.project.id, worktreeId: secondId },
+  }, supervisor);
+
+  assert.equal(response.ok, false);
+  assert.equal(readPersona(s.project.storeDir, devId).home_worktree_id, firstId,
+    'rollback does not overwrite a home changed while the stop ran');
+  assert.equal(s.registry.worktrees.list(s.project.id)
+    .some((worktree) => worktree.id === secondId), true);
+});
+
 test('deleteWorktree and deleteProject remove folders and registry rows', async (t) => {
   const dir = join(tmpdir(), `artinarey-gui-delete-${newId()}`);
   const runtime = join(dir, 'runtime');
