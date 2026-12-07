@@ -626,6 +626,36 @@ test('a removal cancels a launch before it records a session or sends a prompt',
   }
 });
 
+test('a failed settlement during a canceled launch does not poison the worktree', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const release = gateCreateSession(s.adapter);
+    const launch = s.supervisor.startForUser(s.project.id, s.devs[0]!, 'first');
+    await waitFor(() => s.registry.sessions.list(s.project.id).length === 1);
+    s.supervisor.cancelLaunches(s.project.id, s.worktreeIds[1]!);
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+    release();
+    await assert.rejects(launch);
+
+    rmSync(tasksFile, { recursive: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const leftover = readTasks(s.project.storeDir).find((task) =>
+      task.title === 'Chat with dev0' && task.status !== 'done');
+    if (leftover) {
+      updateTask(s.project.storeDir, leftover.id, { status: 'done' });
+      releaseShared(s.project.storeDir, leftover.id);
+    }
+
+    const retry = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'second');
+    assert.equal(retry.ok, true, retry.ok ? '' : `${retry.code}: ${retry.message}`);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a removal cancels a launch that already has a registry row', async () => {
   const s = setup();
   try {

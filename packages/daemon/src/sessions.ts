@@ -1060,7 +1060,6 @@ export class SessionSupervisor {
         if (stale?.sessionId === sessionId) this.worktreeLocks.delete(worktree.id);
         // Only the success shape carries a session summary, so report the
         // persisted state there instead of inventing a spawn failure.
-        this.finishLaunch(caller.projectId, worktree.id);
         return {
           ok: true,
           session: settled,
@@ -1070,7 +1069,6 @@ export class SessionSupervisor {
       }
       this.registry.personas.setVendor(persona.id, summary.vendor, vendorSessionId);
       releasePersona();
-      this.finishLaunch(caller.projectId, worktree.id);
       return {
         ok: true,
         session: persisted,
@@ -1126,8 +1124,9 @@ export class SessionSupervisor {
           if (chatTaskId) this.activeChatTasks.add(chatTaskId);
         }
       }
-      this.finishLaunch(caller.projectId, worktree.id);
       return fail('STORE_OFFLINE', `spawn failed: ${(err as Error).message ?? String(err)}`);
+    } finally {
+      this.finishLaunch(caller.projectId, worktree.id);
     }
   }
 
