@@ -1586,7 +1586,7 @@ export class SessionSupervisor {
     if (!vendorSessionId) return false;
     const state = await this.adapter.ensureServe();
     const status = await this.adapter.readSessionStatus(state, vendorSessionId);
-    if (status === 'busy' || status === 'retry') return false;
+    if (status !== 'idle') return false;
     const current = this.sessions(projectId).find((row) => row.id === session.id);
     if (current?.status !== 'running') return false;
     const previousLock = this.worktreeLocks.get(worktreeId);

@@ -1536,7 +1536,7 @@ test('a follow-up Chat reacquires the lock, binding and lease before prompting',
   }
 });
 
-test('a follow-up Chat refuses a busy session without prompting', async () => {
+test('a follow-up Chat refuses a session that is not confirmed idle without prompting', async () => {
   const s = setup(2);
   try {
     prepareChatPersona(s);
@@ -1544,12 +1544,14 @@ test('a follow-up Chat refuses a busy session without prompting', async () => {
     assert.equal(started.ok, true, started.ok ? '' : started.message);
     if (!started.ok) return;
     await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
-    s.adapter.status = 'busy';
     const promptsBefore = s.adapter.prompts.length;
 
-    assert.equal(await s.supervisor.sendMessage(started.session.id, 'follow up'), false);
-    assert.equal(s.adapter.prompts.length, promptsBefore);
-    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+    for (const status of ['busy', 'retry', 'unknown'] as const) {
+      s.adapter.status = status;
+      assert.equal(await s.supervisor.sendMessage(started.session.id, 'follow up'), false, status);
+      assert.equal(s.adapter.prompts.length, promptsBefore, status);
+      assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined, status);
+    }
   } finally {
     cleanup(s);
   }
