@@ -219,6 +219,7 @@ test('the status poll frees an idle worktree and keeps a busy one', async () => 
   try {
     const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
     assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
     s.adapter.status = 'idle';
     s.adapter.busyChildren = ['child-1'];
     await s.supervisor.pollLocks();
@@ -226,7 +227,16 @@ test('the status poll frees an idle worktree and keeps a busy one', async () => 
       'a running subagent keeps the worktree');
 
     s.adapter.busyChildren = [];
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, s.worktreeId, started.vendorSessionId, ['shell-1'],
+    ), false);
     await s.supervisor.pollLocks();
+    assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, s.first,
+      'a background shell keeps the worktree');
+
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, s.worktreeId, started.vendorSessionId,
+    ), true);
     assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, null);
   } finally {
     cleanup(s);

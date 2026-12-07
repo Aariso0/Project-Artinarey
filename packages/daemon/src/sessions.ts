@@ -1354,6 +1354,7 @@ export class SessionSupervisor {
         const state = await this.adapter.ensureServe();
         const status = await this.adapter.readSessionStatus(state, session.vendorSessionId);
         if (status === 'busy' || status === 'retry' || status === 'unknown') continue;
+        if (lock.background.length > 0) continue;
         const busy = await this.adapter.readBusyChildren(state, session.vendorSessionId);
         if (busy.length > 0) continue;
         if (this.worktreeLocks.get(lock.worktreeId) === lock) {
