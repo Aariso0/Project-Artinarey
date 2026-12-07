@@ -1078,9 +1078,6 @@ export class SessionSupervisor {
         message: `Started ${persona.role} in ${worktree.path} (session ${vendorSessionId}).`,
       };
     } catch (err) {
-      // A failed launch must not leave the worktree locked.
-      const stale = this.worktreeLocks.get(worktree.id);
-      if (stale?.sessionId === sessionId) this.worktreeLocks.delete(worktree.id);
       // A vendor session created before the failure must be reconciled first;
       // an unconfirmed interrupt leaves the execution visible and owned.
       let cleanupConfirmed = true;
@@ -1092,6 +1089,9 @@ export class SessionSupervisor {
         }
       }
       if (cleanupConfirmed) {
+        // A failed launch must not leave the worktree locked.
+        const stale = this.worktreeLocks.get(worktree.id);
+        if (stale?.sessionId === sessionId) this.worktreeLocks.delete(worktree.id);
         try { if (sessionId) this.registry.sessions.end(sessionId, new Date().toISOString()); } catch { /* best effort */ }
         try {
           if (sessionId && summary && summaryAppended) {
@@ -1439,12 +1439,12 @@ export class SessionSupervisor {
    * A parked session is interrupted, not deleted: the record survives so the
    * same persona can resume it when the worktree frees.
    */
-  private async parkSession(projectId: string, session: SessionSummary): Promise<void> {
+  private async parkSession(projectId: string, session: SessionSummary): Promise<boolean> {
     if (session.vendorSessionId) {
       try {
         await this.adapter.interruptSession(session.vendorSessionId);
       } catch {
-        // The vendor may be gone; the record still moves on.
+        return false;
       }
     }
     endSession(this.summaryFile(projectId), session.id, 'stopped');
@@ -1458,6 +1458,7 @@ export class SessionSupervisor {
       }
     }
     this.releaseSessionBinding(session, session.id);
+    return true;
   }
 
   private async processQueue(worktreeId: string): Promise<void> {
@@ -1503,7 +1504,10 @@ export class SessionSupervisor {
       return prompted ? 'started' : 'retry';
     }
     if (running) {
-      await this.parkSession(projectId, running);
+      if (!await this.parkSession(projectId, running)) {
+        setTimeout(() => { void this.processQueue(worktree.id); }, 5000).unref?.();
+        return 'retry';
+      }
     }
     const bound = this.registry.bindings.forWorktree(worktree.id);
     if (bound && bound.id !== persona.id) {

@@ -20,6 +20,7 @@ function fakeAdapter(): SessionAdapter & {
   status: OpencodeSessionStatus;
   busyChildren: string[];
   failPrompt: boolean;
+  failInterrupt: boolean;
 } {
   const prompts: Array<{ sessionId: string; text: string }> = [];
   const sessions: string[] = [];
@@ -34,6 +35,7 @@ function fakeAdapter(): SessionAdapter & {
     status: 'idle' as OpencodeSessionStatus,
     busyChildren: [] as string[],
     failPrompt: false,
+    failInterrupt: false,
     async ensureServe() { return state; },
     async createSession() {
       const id = `vendor-${sessions.length + 1}`;
@@ -48,7 +50,10 @@ function fakeAdapter(): SessionAdapter & {
     async readSessionStatus() { return fake.status; },
     async readBusyChildren() { return fake.busyChildren; },
     async interrupt() {},
-    async interruptSession(sessionId: string) { interrupted.push(sessionId); },
+    async interruptSession(sessionId: string) {
+      if (fake.failInterrupt) throw new Error('interrupt failed');
+      interrupted.push(sessionId);
+    },
   };
   return fake;
 }
@@ -153,6 +158,31 @@ test('a busy worktree queues the wake and the next persona starts when it frees'
     assert.equal(s.adapter.prompts.length, 2);
     assert.match(s.adapter.prompts[1]!.text, /new mail in Artinarey/i);
     assert.equal(s.supervisor.locks(s.project.id)[0]?.holder, s.second);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a wake does not replace a session whose interrupt cannot be confirmed', async () => {
+  const s = setup();
+  try {
+    const started = await s.supervisor.startForUser(s.project.id, s.first, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, s.worktreeId, started.vendorSessionId,
+    ), true);
+
+    s.adapter.failInterrupt = true;
+    const mailId = await sendWakeMail(s, 'developer A', 'tester A', newId());
+    await s.supervisor.notifyMail(s.project.id, mailId);
+
+    assert.equal(s.supervisor.queue(s.project.id).length, 1, 'the wake stays queued');
+    assert.equal(s.adapter.prompts.length, 1, 'the parked session takes no second prompt');
+    assert.equal(s.adapter.sessions.length, 1, 'no replacement vendor session starts');
+    const running = s.supervisor.sessions(s.project.id)
+      .filter((session) => session.status === 'running');
+    assert.deepEqual(running.map((session) => session.id), [started.session.id]);
   } finally {
     cleanup(s);
   }

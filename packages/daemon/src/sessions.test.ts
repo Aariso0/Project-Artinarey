@@ -715,11 +715,18 @@ test('an unconfirmed vendor cleanup keeps the session visible and its persona he
     const running = s.supervisor.sessions(s.project.id);
     assert.equal(running[0]?.status, 'running');
     assert.equal(s.supervisor.liveCount(s.project.id), 1, 'the registry row alone counts the launch');
+    const held = s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === s.worktreeIds[1]!);
+    assert.equal(held?.sessionId, registrySession.id, 'the lock waits for a confirmed interrupt');
+    assert.equal(held?.holder, s.devs[0]);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
 
     s.adapter.failInterrupt = false;
     assert.equal(await s.supervisor.stopSession(running[0]!.id), true);
     assert.equal(s.supervisor.sessions(s.project.id)[0]?.status, 'stopped');
     assert.equal(s.supervisor.liveCount(s.project.id), 0);
+    assert.equal(s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === s.worktreeIds[1]!)?.holder, null);
   } finally {
     cleanup(s);
   }
