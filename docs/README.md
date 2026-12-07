@@ -32,3 +32,4 @@
 - [0024-roster-full-ids.md](decisions/0024-roster-full-ids.md)
 - [0025-persona-name-case-insensitive.md](decisions/0025-persona-name-case-insensitive.md)
 - [0026-chat-persona-id.md](decisions/0026-chat-persona-id.md)
+- [0027-native-allowlist-derived-from-frontend.md](decisions/0027-native-allowlist-derived-from-frontend.md)
