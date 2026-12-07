@@ -1445,6 +1445,17 @@ export class SessionSupervisor {
     await this.processQueue(worktreeId);
   }
 
+  /** A failed handoff puts back the binding it displaced. */
+  private restoreBinding(worktreeId: string, personaId: string | undefined): void {
+    if (!personaId) return;
+    if (this.registry.bindings.forWorktree(worktreeId)) return;
+    try {
+      this.registry.bindings.bind(personaId, worktreeId);
+    } catch {
+      // The wake stays queued; the worktree guard still protects it.
+    }
+  }
+
   private scheduleSettlementRetry(worktreeId: string): void {
     const handle = this.timers.set(() => {
       this.retrySettlement(worktreeId).catch((err) => {
@@ -1573,13 +1584,7 @@ export class SessionSupervisor {
       }
     }
     const bound = this.registry.bindings.forWorktree(worktree.id);
-    if (bound && bound.id !== persona.id) {
-      try {
-        releasePersona(this.registry, storeDir, bound.id);
-      } catch {
-        return 'retry';
-      }
-    }
+    const previousBinding = bound && bound.id !== persona.id ? bound.id : undefined;
     // The lock outlived its session; the worktree is free again.
     if (lock.sessionId) this.worktreeLocks.delete(worktree.id);
 
@@ -1597,6 +1602,15 @@ export class SessionSupervisor {
       this.scheduleQueueRetry(worktree.id);
       return 'retry';
     }
+    if (previousBinding) {
+      try {
+        releasePersona(this.registry, storeDir, previousBinding);
+      } catch {
+        try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* keep wake queued */ }
+        this.scheduleQueueRetry(worktree.id);
+        return 'retry';
+      }
+    }
     const caller: Identity = {
       projectId, worktreeId: worktree.id, markerDir: worktree.path,
       storeDir, personaId: undefined, role: 'user',
@@ -1610,6 +1624,7 @@ export class SessionSupervisor {
     }, { userAuthorized: true });
     if (!result.ok) {
       this.settleChatTask(storeDir, projectId, taskId);
+      this.restoreBinding(worktree.id, previousBinding);
       return 'retry';
     }
     lock.holder = persona.id;

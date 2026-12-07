@@ -1690,6 +1690,39 @@ test('a wake blocked by a shared lease in another worktree retries until it clea
   }
 });
 
+test('a failed wake handoff restores the binding it displaced', async () => {
+  const s = setup(3);
+  try {
+    const worktreeId = s.worktreeIds[0]!;
+    rehomePersona(s.registry, s.project.storeDir, s.devs[0]!, worktreeId);
+    s.registry.bindings.bind(s.devs[1]!, worktreeId);
+
+    const personas = s.registry.personas.list(s.project.id).map((persona) => ({
+      id: persona.id,
+      name: persona.name,
+      role: persona.role,
+      homeWorktreeId: readPersona(s.project.storeDir, persona.id).home_worktree_id,
+    }));
+    const sender = personas.find((persona) => persona.id === s.caller.personaId);
+    assert.ok(sender);
+    const mail = await sendMail(s.project.storeDir, {
+      id: newId(), from: sender.name, to: ['Dev 0'], subject: 'Wake handoff',
+      kind: 'task', action: 'review the gate', body: 'Please review the change.',
+    }, { personas, sender });
+    buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+
+    s.adapter.ensureServe = async () => { throw new Error('serve down'); };
+    await s.supervisor.notifyMail(s.project.id, mail.id);
+
+    assert.equal(s.supervisor.queue(s.project.id).length, 1, 'the wake stays queued');
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, s.devs[1]!,
+      'the displaced binding comes back');
+    assert.equal(s.supervisor.sessions(s.project.id).filter((row) => row.status === 'running').length, 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a confirmed stop frees the held persona even when the task journal is unavailable', async () => {
   const s = setup(2);
   try {
