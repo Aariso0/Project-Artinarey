@@ -207,6 +207,8 @@ export class SessionSupervisor {
   private readonly wakeQueue = new WakeQueue();
   private readonly processingWorktrees = new Set<string>();
   private readonly rerunWorktrees = new Set<string>();
+  /** Worktrees with a queued retry for a lease blocked outside their own lock. */
+  private readonly queueRetries = new Set<string>();
   /** Whether the installed OpenCode build reports the experimental idle hook. */
   private hookSupported: boolean | null = null;
   private lockPollStarted = false;
@@ -1450,6 +1452,19 @@ export class SessionSupervisor {
     if (this.timers === defaultTimers) (handle as NodeJS.Timeout).unref();
   }
 
+  /** A shared lease may clear without touching this worktree; retry the queue. */
+  private scheduleQueueRetry(worktreeId: string): void {
+    if (this.queueRetries.has(worktreeId)) return;
+    this.queueRetries.add(worktreeId);
+    const handle = this.timers.set(() => {
+      this.queueRetries.delete(worktreeId);
+      this.processQueue(worktreeId).catch((err) => {
+        console.error(`wake queue for ${worktreeId} failed: ${(err as Error).message ?? String(err)}`);
+      });
+    }, 5000);
+    if (this.timers === defaultTimers) (handle as NodeJS.Timeout).unref();
+  }
+
   private async retrySettlement(worktreeId: string): Promise<void> {
     const lock = this.worktreeLocks.get(worktreeId);
     const pending = lock?.pendingSettlement;
@@ -1577,6 +1592,7 @@ export class SessionSupervisor {
       this.claimShared(storeDir, taskId, DEFAULT_SHARED_FILES);
     } catch {
       try { this.settleChatTask(storeDir, projectId, taskId); } catch { /* keep wake queued */ }
+      this.scheduleQueueRetry(worktree.id);
       return 'retry';
     }
     const caller: Identity = {

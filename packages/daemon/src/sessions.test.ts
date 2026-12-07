@@ -4,11 +4,10 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  claimShared, createPersona, createTask, newId, openRegistry, readPersona, readTasks, readTodo,
-  releaseShared, resolveApproval, resolveXdgPaths, sharedOwners, uncoveredFiles, updateTask,
-  writeMarker,
-  writePersona, writeTodo,
-  type Identity,
+  buildIndex, claimShared, createPersona, createTask, newId, openRegistry, readPersona, readTasks,
+  readTodo, rehomePersona, releaseShared, resolveApproval, resolveXdgPaths, sendMail, sharedOwners,
+  uncoveredFiles, updateTask, writeMarker, writePersona, writeTodo,
+  type Identity, type MailContext,
 } from '@artinarey/core';
 import {
   readChatSettlementState, SessionSupervisor, spawnNotifier,
@@ -1606,6 +1605,51 @@ test('a stopped session never releases a binding claimed after its own was relea
     assert.equal(await s.supervisor.stopSession(started.session.id), true);
     assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0],
       'the later binding belongs to another lifetime');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a wake blocked by a shared lease in another worktree retries until it clears', async () => {
+  const s = setup(3);
+  try {
+    rehomePersona(s.registry, s.project.storeDir, s.devs[0]!, s.worktreeIds[0]!);
+    const blockerTask = newId();
+    createTask(s.project.storeDir, {
+      id: blockerTask, projectId: s.project.id, title: 'Blocker', scope: ['src/**'],
+      assignee: 'senior-dev', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+      branch: null, createdAt: new Date().toISOString(),
+    });
+    claimShared(s.project.storeDir, blockerTask, ['package.json']);
+
+    const personas = s.registry.personas.list(s.project.id).map((persona) => ({
+      id: persona.id,
+      name: persona.name,
+      role: persona.role,
+      homeWorktreeId: readPersona(s.project.storeDir, persona.id).home_worktree_id,
+    }));
+    const sender = personas.find((persona) => persona.id === s.caller.personaId);
+    assert.ok(sender);
+    const mail = await sendMail(s.project.storeDir, {
+      id: newId(), from: sender.name, to: ['Dev 0'], subject: 'Blocked wake',
+      kind: 'task', action: 'review the gate', body: 'Please review the change.',
+    }, { personas, sender });
+    buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+    assert.equal(s.supervisor.pendingWakes(s.project.id).length, 1);
+
+    await s.supervisor.notifyMail(s.project.id, mail.id);
+    assert.equal(s.supervisor.queue(s.project.id).length, 1, 'the wake stays queued');
+    assert.equal(s.adapter.prompts.length, 0);
+
+    releaseShared(s.project.storeDir, blockerTask);
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    assert.equal(s.timers.handles.length, 1, 'one queue retry is pending');
+    const retry = s.timers.handles.at(-1) as { callback: () => void };
+    retry.callback();
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    assert.equal(s.supervisor.queue(s.project.id).length, 0);
+    assert.equal(s.adapter.prompts.length, 1);
+    assert.match(s.adapter.prompts[0]!.text, /new mail in Artinarey/i);
   } finally {
     cleanup(s);
   }
