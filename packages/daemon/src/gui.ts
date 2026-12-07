@@ -17,11 +17,13 @@ import {
   deleteOldStore, preflightMove, readMove, startMove, undoMove,
 } from './move.ts';
 import { releaseBundle, reconnectOpencode, type AutoConnectResult } from './opencode-autoconnect.ts';
-import { readIds } from './mail-state.ts';
+import { addressedTo, readIds, type PersonaRef } from './mail-state.ts';
 import type { RpcRequest, RpcResponse } from './server.ts';
 import type { OpencodeMessage } from './opencode.ts';
 import type { SessionSupervisor } from './sessions.ts';
 import type { RpcContext } from './tools.ts';
+
+const USER: PersonaRef = { id: 'user', name: 'user', role: 'user' };
 
 export type GuiProject = {
   id: string;
@@ -571,9 +573,12 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         if (recipient) query.recipient = recipient;
         if (thread) query.thread = thread;
         const mail = queryMail(join(ctx.paths.cacheRoot, project.id, 'index.sqlite'), query);
+        const visible = recipient === USER.id
+          ? mail.filter((entry) => addressedTo(entry, USER))
+          : mail;
         const reader = str(params.personaId) ?? 'user';
         const seen = readIds(project.storeDir, { id: reader, name: reader, role: reader });
-        const rows: GuiMail[] = mail
+        const rows: GuiMail[] = visible
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
           .slice(0, limitOf(params.limit))
           .map((entry) => ({
@@ -597,10 +602,9 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         const mailId = str(params.mailId);
         if (!mailId) throw new ArtinareyError('INVALID_INPUT', 'mailBody needs a mail');
         const record = readMail(project.storeDir, mailId);
-        const addressedToUser = [
-          ...record.to, ...record.to_ids, ...record.to_roles,
-          ...record.cc, ...record.cc_ids, ...record.cc_roles,
-        ].includes('user');
+        const addressedToUser = addressedTo({
+          to: record.to, toIds: record.to_ids, cc: record.cc, ccIds: record.cc_ids,
+        }, USER);
         if (!addressedToUser) {
           throw requestError('FORBIDDEN', 'mail is not addressed to the user');
         }

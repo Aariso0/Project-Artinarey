@@ -45,7 +45,10 @@ export function isRead(storeDir: string, persona: PersonaRef, mailId: string): b
   return readIds(storeDir, persona).has(mailId);
 }
 
-export function addressedTo(mail: IndexedMail, persona: PersonaRef): boolean {
+export function addressedTo(
+  mail: Pick<IndexedMail, 'to' | 'toIds' | 'cc' | 'ccIds'>,
+  persona: PersonaRef,
+): boolean {
   const ids = [...mail.toIds, ...mail.ccIds].filter(Boolean);
   if (ids.length > 0) return persona.id ? ids.includes(persona.id) : false;
   const keys = new Set(personaKeys(persona));

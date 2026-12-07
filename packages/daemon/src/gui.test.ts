@@ -89,6 +89,7 @@ function seedRunningSession(s: Fixture, personaId: string, worktreeId: string): 
 
 function seedMail(
   s: Fixture, index: number, createdAt: string, recipient = 'dev0', cc: string[] = [],
+  toIds: string[] = [],
 ): void {
   const id = `mail-${String(index).padStart(4, '0')}`;
   const file = join(s.project.storeDir, 'mail', '2026', '11', `${id}.md`);
@@ -100,7 +101,7 @@ function seedMail(
     from: 'senior-dev',
     from_id: 'senior-dev',
     to: [recipient],
-    to_ids: [],
+    to_ids: toIds,
     to_roles: [],
     cc,
     cc_ids: [],
@@ -375,6 +376,7 @@ test('gui.mailBody returns one body only when the mail is addressed to the user'
   const s = setupAcceptance(t);
   seedMail(s, 9, '2026-11-24T12:00:09.000Z', 'user');
   seedMail(s, 10, '2026-11-24T12:00:10.000Z', 'dev0', ['user']);
+  seedMail(s, 11, '2026-11-24T12:00:11.000Z', 'user', [], ['dev0']);
   buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
 
   const own = await handleGuiRequest({
@@ -391,6 +393,20 @@ test('gui.mailBody returns one body only when the mail is addressed to the user'
   }, ctx(s));
   assert.equal(copied.ok, true);
   assert.equal(copied.ok ? (copied.result as GuiMailBody).body : undefined, 'private body');
+
+  const impersonated = await handleGuiRequest({
+    id: '5', method: 'gui.mailBody', params: { projectId: s.project.id, mailId: 'mail-0011' },
+  }, ctx(s));
+  assert.equal(impersonated.ok, false, 'the label does not override a foreign recipient id');
+  if (!impersonated.ok) assert.equal(impersonated.error.code, 'FORBIDDEN');
+
+  const listed = await handleGuiRequest({
+    id: '6', method: 'gui.mail', params: { projectId: s.project.id, recipient: 'user' },
+  }, ctx(s));
+  assert.equal(listed.ok, true);
+  const subjects = listed.ok ? (listed.result as GuiMail[]).map((mail) => mail.id) : [];
+  assert.equal(subjects.includes('mail-0011'), false,
+    'My mail does not offer a message whose body is refused');
 
   const other = await handleGuiRequest({
     id: '2', method: 'gui.mailBody', params: { projectId: s.project.id, mailId: 'mail-0001' },
