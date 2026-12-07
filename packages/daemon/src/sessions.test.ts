@@ -1557,6 +1557,37 @@ test('a follow-up Chat refuses a session that is not confirmed idle without prom
   }
 });
 
+test('a stop waits for a prompt already in flight and refuses a later follow-up', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
+
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let delivering = false;
+    s.adapter.sendPrompt = async () => { delivering = true; await pending; };
+    const send = s.supervisor.sendMessage(started.session.id, 'follow up');
+    await waitFor(() => delivering);
+
+    const stop = s.supervisor.stopSession(started.session.id);
+    assert.equal(await s.supervisor.sendMessage(started.session.id, 'late follow up'), false);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(s.adapter.interrupted, [], 'the stop waits for the delivery');
+
+    release();
+    assert.equal(await send, true);
+    assert.equal(await stop, true);
+    assert.deepEqual(s.adapter.interrupted, [started.vendorSessionId]);
+    assert.equal(s.supervisor.sessions(s.project.id)[0]?.status, 'stopped');
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a confirmed stop frees the held persona even when the task journal is unavailable', async () => {
   const s = setup(2);
   try {

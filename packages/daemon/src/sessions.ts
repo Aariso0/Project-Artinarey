@@ -192,6 +192,8 @@ export class SessionSupervisor {
   private readonly activeChatTasks = new Set<string>();
   /** A stop in progress keeps a second stop from releasing what it did not end. */
   private readonly stoppingSessions = new Set<string>();
+  /** Prompts already handed to the vendor; a stop drains them before interrupting. */
+  private readonly deliveringPrompts = new Map<string, Set<Promise<unknown>>>();
   /** Launches that reached their reservation but have not recorded a summary yet. */
   private readonly launching = new Set<string>();
   /** Launches a stop or removal asked to abandon after their current await. */
@@ -1357,6 +1359,25 @@ export class SessionSupervisor {
     }
   }
 
+  private trackDelivery(sessionId: string, delivery: Promise<unknown>): void {
+    const set = this.deliveringPrompts.get(sessionId) ?? new Set<Promise<unknown>>();
+    set.add(delivery);
+    this.deliveringPrompts.set(sessionId, set);
+  }
+
+  private untrackDelivery(sessionId: string, delivery: Promise<unknown>): void {
+    const set = this.deliveringPrompts.get(sessionId);
+    if (!set) return;
+    set.delete(delivery);
+    if (set.size === 0) this.deliveringPrompts.delete(sessionId);
+  }
+
+  private async drainDeliveries(sessionId: string): Promise<void> {
+    const set = this.deliveringPrompts.get(sessionId);
+    if (!set || set.size === 0) return;
+    await Promise.allSettled([...set]);
+  }
+
   private lockOf(worktreeId: string): WorktreeLock {
     const existing = this.worktreeLocks.get(worktreeId);
     if (existing) return existing;
@@ -1584,6 +1605,7 @@ export class SessionSupervisor {
   ): Promise<boolean> {
     const { vendorSessionId, worktreeId, personaId } = session;
     if (!vendorSessionId) return false;
+    if (this.stoppingSessions.has(session.id)) return false;
     const state = await this.adapter.ensureServe();
     const status = await this.adapter.readSessionStatus(state, vendorSessionId);
     if (status !== 'idle') return false;
@@ -1632,7 +1654,16 @@ export class SessionSupervisor {
         attachSessionTask(summaryFile, session.id, taskId);
       }
       this.worktreeLocks.set(worktreeId, lock);
-      await this.adapter.sendPrompt(state, vendorSessionId, prompt);
+      if (this.stoppingSessions.has(session.id)) {
+        throw new ArtinareyError('SESSION_STOPPING', 'the session is stopping');
+      }
+      const delivery = this.adapter.sendPrompt(state, vendorSessionId, prompt);
+      this.trackDelivery(session.id, delivery);
+      try {
+        await delivery;
+      } finally {
+        this.untrackDelivery(session.id, delivery);
+      }
     } catch {
       const currentLock = this.worktreeLocks.get(worktreeId);
       if (currentLock === lock) {
@@ -1679,6 +1710,7 @@ export class SessionSupervisor {
     const session = summaries.find((s) => s.id === id && s.status === 'running');
     if (!session || this.stoppingSessions.has(id)) return false;
     this.stoppingSessions.add(id);
+    await this.drainDeliveries(id);
     try {
       if (session.vendorSessionId) {
         try {
@@ -1723,6 +1755,7 @@ export class SessionSupervisor {
     const session = summaries.find((s) => s.id === id && s.status === 'running');
     if (!session || this.stoppingSessions.has(id)) return false;
     this.stoppingSessions.add(id);
+    await this.drainDeliveries(id);
     try {
       if (session.vendorSessionId) {
         try {
