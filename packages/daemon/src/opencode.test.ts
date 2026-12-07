@@ -198,14 +198,15 @@ test('readMessages and readSessionStatus read the vendor session over REST', asy
   try {
     const messages = [
       {
-        id: 'msg_1', role: 'user', time: { created: 1000 },
+        info: { id: 'msg_1', role: 'user', time: { created: 1000 } },
         parts: [{ type: 'text', text: 'hello' }],
       },
       {
-        id: 'msg_2', role: 'assistant', time: { created: 2000, completed: 2500 },
+        info: { id: 'msg_2', role: 'assistant', time: { created: 2000, completed: 2500 } },
         parts: [{ type: 'reasoning', text: 'thinking' }, { type: 'text', text: 'real reply' }],
       },
     ];
+    const expected = messages.map((row) => ({ ...row.info, parts: row.parts }));
     const { fetchImpl, calls } = fakeFetch((call) => ({
       ok: true,
       status: 200,
@@ -221,7 +222,7 @@ test('readMessages and readSessionStatus read the vendor session over REST', asy
       pid: process.pid, port: 45678, password: 'secret', startedAt: 'now',
     };
 
-    assert.deepEqual(await serve.readMessages(state, 'vendor-1'), messages);
+    assert.deepEqual(await serve.readMessages(state, 'vendor-1'), expected);
     assert.equal(await serve.readSessionStatus(state, 'vendor-1'), 'busy');
     assert.equal(await serve.readSessionStatus(state, 'vendor-2'), 'retry');
     assert.equal(await serve.readSessionStatus(state, 'vendor-idle'), 'idle');

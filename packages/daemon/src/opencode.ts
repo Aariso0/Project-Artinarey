@@ -292,7 +292,10 @@ export class OpencodeAdapter {
     if (!Array.isArray(result)) {
       throw new ArtinareyError('STORE_OFFLINE', 'opencode returned no message transcript');
     }
-    return result as OpencodeMessage[];
+    return (result as Array<{
+      info: Omit<OpencodeMessage, 'parts'>;
+      parts?: OpencodeMessagePart[];
+    }>).map((row) => ({ ...row.info, parts: row.parts }));
   }
 
   async readSessionStatus(state: ServeState, sessionId: string): Promise<OpencodeSessionStatus> {
