@@ -903,6 +903,25 @@ function chatTaskWithPendingWork(s: ReturnType<typeof setup>): { caller: Identit
   };
 }
 
+test('a hard-stopped session is not reused by the next Chat launch', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const first = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'first');
+    assert.equal(first.ok, true, first.ok ? '' : `${first.code}: ${first.message}`);
+    if (!first.ok) return;
+    assert.equal(await s.supervisor.hardStopSession(first.session.id), true);
+
+    const second = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'second');
+    assert.equal(second.ok, true, second.ok ? '' : `${second.code}: ${second.message}`);
+    if (!second.ok) return;
+    assert.notEqual(second.vendorSessionId, first.vendorSessionId);
+    assert.match(s.adapter.prompts.at(-1)!.text, /## User message\nsecond/);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('a user Chat start reuses the supervisor with the todo tool and message in the first prompt', async () => {
   const s = setup(2);
   try {

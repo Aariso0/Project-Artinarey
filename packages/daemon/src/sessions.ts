@@ -1666,7 +1666,7 @@ export class SessionSupervisor {
     const recent = this.sessions(projectId)
       .filter((session) => session.personaId === personaId
         && session.worktreeId === worktreeId && session.vendorSessionId
-        && session.status !== 'running')
+        && session.status === 'stopped')
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
     if (!recent) return undefined;
     const age = Date.now() - Date.parse(recent.startedAt);
