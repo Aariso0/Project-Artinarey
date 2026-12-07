@@ -2062,6 +2062,46 @@ test('a failed reconciliation retries the Chat task after restart', () => {
   }
 });
 
+test('a settlement retry for an unregistered project keeps its marker and does not reject', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    const worktreeId = s.worktreeIds[1]!;
+    const taskId = s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === worktreeId)?.taskId;
+    assert.ok(taskId);
+
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, worktreeId, started.vendorSessionId,
+    ), true);
+    rmSync(tasksFile, { recursive: true, force: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const pending = s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === worktreeId)?.pendingSettlement;
+    assert.ok(pending, 'the failed settlement is marked for retry');
+
+    const getProject = s.registry.projects.get.bind(s.registry.projects);
+    s.registry.projects.get = (id) => id === s.project.id ? undefined : getProject(id);
+    const retry = s.timers.handles.at(-1) as { callback: () => void };
+    retry.callback();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status,
+      'in_progress', 'the task stays active when its store cannot be resolved');
+    assert.ok(s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === worktreeId)?.pendingSettlement,
+    'the marker is kept for a project that is no longer registered');
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('an unrelated failed Chat settlement does not interrupt a delivered spawn', async () => {
   const s = setup(2);
   try {

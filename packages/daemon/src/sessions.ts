@@ -1408,7 +1408,7 @@ export class SessionSupervisor {
           state: 'locked', takenAt: Date.now(), background: [],
           pendingSettlement: { projectId, taskId, personaId: holder, sessionId },
         });
-        setTimeout(() => { void this.retrySettlement(worktreeId); }, 5000).unref?.();
+        this.scheduleSettlementRetry(worktreeId);
         return;
       }
     }
@@ -1419,16 +1419,32 @@ export class SessionSupervisor {
     await this.processQueue(worktreeId);
   }
 
+  private scheduleSettlementRetry(worktreeId: string): void {
+    const handle = this.timers.set(() => {
+      this.retrySettlement(worktreeId).catch((err) => {
+        console.error(`settlement retry for ${worktreeId} failed: ${(err as Error).message ?? String(err)}`);
+      });
+    }, 5000);
+    if (this.timers === defaultTimers) (handle as NodeJS.Timeout).unref();
+  }
+
   private async retrySettlement(worktreeId: string): Promise<void> {
     const lock = this.worktreeLocks.get(worktreeId);
     const pending = lock?.pendingSettlement;
     if (!lock || !pending) return;
-    const storeDir = this.storeOf(pending.projectId);
+    let storeDir: string;
+    try {
+      storeDir = this.storeOf(pending.projectId);
+    } catch {
+      // The project was unregistered after the failed settlement. Keep the
+      // marker: its task may still be active in a store we can no longer read.
+      return;
+    }
     try {
       updateTask(storeDir, pending.taskId, { status: 'done' });
       releaseShared(storeDir, pending.taskId);
     } catch {
-      setTimeout(() => { void this.retrySettlement(worktreeId); }, 5000).unref?.();
+      this.scheduleSettlementRetry(worktreeId);
       return;
     }
     this.worktreeLocks.delete(worktreeId);
@@ -1509,7 +1525,11 @@ export class SessionSupervisor {
     }
     if (running) {
       if (!await this.parkSession(projectId, running)) {
-        setTimeout(() => { void this.processQueue(worktree.id); }, 5000).unref?.();
+        setTimeout(() => {
+          this.processQueue(worktree.id).catch((err) => {
+            console.error(`wake queue for ${worktree.id} failed: ${(err as Error).message ?? String(err)}`);
+          });
+        }, 5000).unref?.();
         return 'retry';
       }
     }
