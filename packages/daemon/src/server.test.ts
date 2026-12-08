@@ -175,6 +175,7 @@ test('a dispatch exception replies with the parsed request id, not invalid', asy
   const path = socketPath();
   const registry = {
     projects: { get() { return { storeDir: '/tmp' }; } },
+    worktrees: { list() { return []; } },
     personas: { list() { throw new Error('dispatch boom'); } },
   } as unknown as Registry;
   const server = createRpcServer(path, undefined, {

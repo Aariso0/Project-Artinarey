@@ -7,7 +7,7 @@ import { newId, resolveXdgPaths, type XdgPaths } from '@artinarey/core';
 import {
   callDaemon, createRpcServer, type RpcContext, type RpcServer,
 } from '@artinarey/daemon';
-import { evaluateRiskyCall, type DaemonCall, type EvaluateDeps } from './index.ts';
+import { evaluateRiskyCall, reportIdle, reportIdleHook, type DaemonCall, type EvaluateDeps } from './index.ts';
 
 const marker = { projectId: 'p', worktreeId: 'wt' };
 const dir = join(tmpdir(), 'project', 'worktree');
@@ -50,6 +50,35 @@ test('local shell commands are not sent to the daemon', async () => {
   await evaluateRiskyCall(local as never, marker, dir, { call, sleep: noSleep });
   assert.equal(calls.length, 0);
   assert.equal(local.effect, 'allow');
+});
+
+test('the idle report carries the background list to the daemon', async () => {
+  const { call, calls } = fakeDaemon({ effect: 'allow' });
+  await reportIdle(
+    { sessionID: 'session-1', background: [{ kind: 'subagent', sessionID: 'child-1' }] },
+    marker,
+    { call },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.method, 'session_idle');
+  assert.equal(calls[0]?.params.sessionId, 'session-1');
+  assert.deepEqual(calls[0]?.params.background, ['child-1']);
+  assert.equal(calls[0]?.params.worktreeId, 'wt');
+});
+
+test('an empty background list is reported as idle', async () => {
+  const { call, calls } = fakeDaemon({ effect: 'allow' });
+  await reportIdle({ sessionID: 'session-1', background: [] }, marker, { call });
+  assert.deepEqual(calls[0]?.params.background, []);
+});
+
+test('the plugin tells the daemon once whether the idle hook exists', async () => {
+  const { call, calls } = fakeDaemon({ effect: 'allow' });
+  await reportIdleHook(false, { call });
+  await reportIdleHook(true, { call });
+  assert.deepEqual(calls.map((entry) => entry.method), ['idle_hook', 'idle_hook']);
+  assert.equal(calls[0]?.params.supported, false);
+  assert.equal(calls[1]?.params.supported, true);
 });
 
 test('an allow decision leaves the event untouched', async () => {

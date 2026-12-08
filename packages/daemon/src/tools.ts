@@ -10,17 +10,21 @@ import {
   claimShared,
   createTask,
   DEFAULT_PERSONA,
+  deliveredRecipients,
   fail,
   newId,
   normalizePath,
   ok,
+  pendingRecipients,
   queryMail,
   readPersona,
   readTasks,
+  readTodo,
   releaseShared,
   releasePersona,
   releaseWorktreeForce,
   resolveIdentity,
+  resolvePendingMail,
   rollbackFailedClaim,
   roster,
   sendMail,
@@ -29,20 +33,24 @@ import {
   type ArtinareyErrorCode,
   type TaskStatus,
   type Identity,
-  type IndexedMail,
+  type MailContext,
+  type MailPersona,
   type PersonaState,
   type Registry,
   type ToolReply,
   type XdgPaths,
 } from '@artinarey/core';
 import type { ModelAdapterClient } from './model-client.ts';
+import {
+  addressedTo, auditEvents, auditFile, countUnread, personaKeys, readIds, sentBy, type PersonaRef,
+} from './mail-state.ts';
 import type { RpcRequest, RpcResponse } from './server.ts';
 import type { SessionSupervisor } from './sessions.ts';
 
 export const TOOL_METHODS = new Set([
   'attach', 'release_force', 'check_in', 'claim_persona', 'inbox',
   'read_mail', 'send_mail', 'mark_done', 'report', 'worktrees',
-  'task_update', 'request_scope', 'assign_task', 'request_session', 'run_task', 'update_todo',
+  'task_update', 'request_scope', 'assign_task', 'request_session', 'run_task', 'todo', 'update_todo',
 ]);
 
 export function isToolMethod(method: string): boolean {
@@ -106,10 +114,6 @@ function indexFile(ctx: RpcContext, projectId: string): string {
   return join(ctx.paths.cacheRoot, projectId, 'index.sqlite');
 }
 
-function auditFile(storeDir: string): string {
-  return join(storeDir, 'events', 'audit.jsonl');
-}
-
 function paramsOf(request: RpcRequest): Record<string, unknown> {
   return request.params && typeof request.params === 'object'
     ? request.params as Record<string, unknown>
@@ -124,38 +128,38 @@ function int(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-function knownRoles(ctx: RpcContext, projectId: string): string[] {
-  return [...ctx.registry.personas.list(projectId).map((p) => p.role), 'user'];
+function projectPersonas(ctx: RpcContext, projectId: string): MailPersona[] {
+  const storeDir = ctx.registry.projects.get(projectId)?.storeDir;
+  return ctx.registry.personas.list(projectId).map((persona) => ({
+    id: persona.id,
+    name: persona.name,
+    role: persona.role,
+    homeWorktreeId: storeDir ? readPersona(storeDir, persona.id).home_worktree_id : null,
+  }));
 }
 
-function auditEvents(storeDir: string): Array<{ event: Record<string, unknown>; line: number }> {
-  const file = auditFile(storeDir);
-  if (!existsSync(file)) return [];
-  const events: Array<{ event: Record<string, unknown>; line: number }> = [];
-  readFileSync(file, 'utf8').split('\n').forEach((line, index) => {
-    if (!line.trim()) return;
-    try {
-      events.push({ event: JSON.parse(line) as Record<string, unknown>, line: index });
-    } catch {
-      // ignore a torn line; the writer recovers it at startup
-    }
-  });
-  return events;
+function personaRef(
+  ctx: RpcContext, identity: Identity,
+): { id: string; name: string; role: string } {
+  const persona = identity.personaId ? ctx.registry.personas.get(identity.personaId) : undefined;
+  return {
+    id: identity.personaId ?? '',
+    name: persona?.name ?? identity.role ?? '',
+    role: persona?.role ?? identity.role ?? '',
+  };
 }
 
-function readIds(storeDir: string, personaRole: string): Set<string> {
-  const ids = new Set<string>();
-  for (const { event } of auditEvents(storeDir)) {
-    if (event.type === 'mail_read' && event.persona === personaRole && typeof event.id === 'string') {
-      ids.add(event.id);
-    }
+function mailContext(ctx: RpcContext, identity: Identity): MailContext {
+  const personas = projectPersonas(ctx, identity.projectId);
+  const sender = personas.find((persona) => persona.id === identity.personaId);
+  if (!sender) {
+    throw new ArtinareyError('NOT_FOUND', `unknown persona: ${identity.personaId ?? ''}`);
   }
-  return ids;
+  return { personas, sender };
 }
 
 type ClaimMarker = { line?: number; id?: string };
 
-/** Capture both the line and the stable id; older journals may lack the id. */
 function claimMarker(storeDir: string, personaId: string): ClaimMarker | undefined {
   let marker: ClaimMarker | undefined;
   for (const entry of auditEvents(storeDir)) {
@@ -169,24 +173,19 @@ function claimMarker(storeDir: string, personaId: string): ClaimMarker | undefin
   return marker;
 }
 
-function hasTaskDone(storeDir: string, personaRole: string, mailId: string): boolean {
+function hasTaskDone(
+  storeDir: string, persona: PersonaRef, mailId: string,
+): boolean {
+  const keys = new Set(personaKeys(persona));
   return auditEvents(storeDir).some(({ event }) => event.type === 'task_done'
-    && event.persona === personaRole && event.id === mailId);
-}
-
-function addressedTo(mail: IndexedMail, role: string): boolean {
-  return mail.to.includes(role) || (mail.cc?.includes(role) ?? false);
-}
-
-function countUnread(mails: IndexedMail[], seen: Set<string>, role: string): number {
-  return mails.filter((mail) => addressedTo(mail, role)
-    && mail.from !== role && !seen.has(mail.id)).length;
+    && typeof event.persona === 'string' && keys.has(event.persona) && event.id === mailId);
 }
 
 function unread(ctx: RpcContext, identity: Identity): number {
-  if (!identity.role) return 0;
+  if (!identity.personaId) return 0;
+  const persona = personaRef(ctx, identity);
   const mails = queryMail(indexFile(ctx, identity.projectId));
-  return countUnread(mails, readIds(liveIdentity(ctx, identity).storeDir, identity.role), identity.role);
+  return countUnread(mails, readIds(liveIdentity(ctx, identity).storeDir, persona), persona);
 }
 
 /** Read only top-level frontmatter scalars, honouring serializeMail's JSON quoting. */
@@ -214,25 +213,30 @@ function frontmatter(text: string): Record<string, string> {
   return fields;
 }
 
-function receiptExists(storeDir: string, mailId: string, role: string): boolean {
+function receiptExists(
+  storeDir: string, mailId: string, persona: { id?: string; role?: string; name?: string },
+): boolean {
+  const keys = new Set(personaKeys(persona));
   const root = join(storeDir, 'mail');
   if (!existsSync(root)) return false;
   return readdirSync(root, { recursive: true }).some((entry) => {
     if (!String(entry).endsWith('.md')) return false;
     const fields = frontmatter(readFileSync(join(root, String(entry)), 'utf8'));
-    return fields.kind === 'receipt' && fields.in_reply_to === mailId && fields.from === role;
+    return fields.kind === 'receipt' && fields.in_reply_to === mailId
+      && (fields.from_id ? fields.from_id === persona.id : keys.has(fields.from ?? ''));
   });
 }
 
 /** The assignment notification carries the task id so recovery cannot duplicate it. */
-function taskMailExists(storeDir: string, taskId: string): boolean {
+function taskMailFor(storeDir: string, taskId: string): string | undefined {
   const root = join(storeDir, 'mail');
-  if (!existsSync(root)) return false;
-  return readdirSync(root, { recursive: true }).some((entry) => {
-    if (!String(entry).endsWith('.md')) return false;
+  if (!existsSync(root)) return undefined;
+  for (const entry of readdirSync(root, { recursive: true })) {
+    if (!String(entry).endsWith('.md')) continue;
     const fields = frontmatter(readFileSync(join(root, String(entry)), 'utf8'));
-    return fields.kind === 'task' && fields.in_reply_to === taskId;
-  });
+    if (fields.kind === 'task' && fields.in_reply_to === taskId) return fields.id;
+  }
+  return undefined;
 }
 
 /** The worktree a persona was bound to before this claim, for rollback. */
@@ -252,9 +256,11 @@ function boundWorktree(
 function rosterText(entries: ReturnType<typeof roster>): string {
   if (entries.length === 0) return 'Roster is empty. Ask the user which role to start as.';
   return `Roster:\n${entries.map((e) => {
-    const home = e.homeWorktreeId ? e.homeWorktreeId.slice(0, 8) : 'none';
+    const home = e.homeWorktreeId ?? 'none';
+    const branch = e.branch ? ` branch:${e.branch}` : '';
+    const focus = e.focus ? ` focus:${e.focus.replace(/\s+/g, ' ').slice(0, 160)}` : '';
     const task = e.lastTask ? ` — ${e.lastTask}` : '';
-    return `- ${e.personaId.slice(0, 8)} ${e.role} (${e.name}) ${e.state} home:${home}${task}`;
+    return `- ${e.personaId} ${e.role} (${e.name}) ${e.state} home:${home}${branch}${focus}${task}`;
   }).join('\n')}`;
 }
 
@@ -470,6 +476,15 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       });
     }
     ctx.claimedBindings = bindings;
+    const created = ctx.registry.personas.list(identity.projectId)
+      .find((persona) => !peopleBefore.has(persona.id));
+    if (created && resolvePendingMail(result.identity.storeDir, created).length > 0) {
+      try {
+        buildIndex(indexFile(ctx, identity.projectId), result.identity.storeDir);
+      } catch (err) {
+        console.error(`claim mail index rebuild failed: ${(err as Error).message}`);
+      }
+    }
     const who = readPersona(result.identity.storeDir, result.personaId);
     return toolOk(
       id,
@@ -483,17 +498,18 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     const { identity } = auth;
     const limit = int(params.limit) ?? 5;
     const mails = queryMail(indexFile(ctx, identity.projectId));
-    const seen = readIds(identity.storeDir, identity.role!);
-    const addressed = mails.filter((mail) => addressedTo(mail, identity.role!));
+    const persona = personaRef(ctx, identity);
+    const seen = readIds(identity.storeDir, persona);
+    const addressed = mails.filter((mail) => addressedTo(mail, persona));
     const includeRead = params.include_read === true;
     const list = (includeRead ? addressed
-      : addressed.filter((m) => m.from !== identity.role && !seen.has(m.id)))
+      : addressed.filter((m) => !sentBy(m, persona) && !seen.has(m.id)))
       .slice(-limit)
       .reverse();
     const body = list.length === 0
       ? 'Inbox is empty.'
       : list.map((m) => `- ${m.id} from ${m.from}: ${m.subject}`).join('\n');
-    return toolOk(id, ok(body, countUnread(addressed, seen, identity.role!),
+    return toolOk(id, ok(body, countUnread(addressed, seen, persona),
       list.length ? 'read_mail' : 'check_in'));
   }
 
@@ -503,12 +519,13 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     const { identity } = auth;
     const mailId = str(params.id);
     if (!mailId) return toolFail(id, 'INVALID_INPUT', 'read_mail needs an id');
+    const persona = personaRef(ctx, identity);
     const match = queryMail(indexFile(ctx, identity.projectId))
-      .find((m) => m.id === mailId && (addressedTo(m, identity.role!) || m.from === identity.role));
+      .find((m) => m.id === mailId && (addressedTo(m, persona) || sentBy(m, persona)));
     if (!match) return toolFail(id, 'NOT_FOUND', `no mail with id ${mailId} for your persona`);
     const text = readFileSync(match.file, 'utf8');
     appendJournal(auditFile(identity.storeDir), {
-      type: 'mail_read', id: match.id, persona: identity.role, created_at: new Date().toISOString(),
+      type: 'mail_read', id: match.id, persona: persona.id, created_at: new Date().toISOString(),
     });
     return toolOk(id, ok(text, unread(ctx, identity), 'inbox'));
   }
@@ -529,15 +546,11 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     let record;
     try {
       record = await sendMail(identity.storeDir, {
-        from: identity.role!, to, cc, subject,
+        from: personaRef(ctx, identity).name, to, cc, subject,
         kind: kind as Parameters<typeof sendMail>[1]['kind'],
         action, eta: str(params.eta), body,
         in_reply_to: str(params.in_reply_to), worktree: identity.worktreeId,
-      }, {
-        knownPersonas: knownRoles(ctx, identity.projectId),
-        role: identity.role!,
-        sharedTasks: [],
-      });
+      }, mailContext(ctx, identity));
     } catch (err) {
       if (err instanceof ArtinareyError && err.code === 'MAIL_PARTIAL') {
         // The mail file is committed: make it visible before returning the partial failure.
@@ -554,18 +567,38 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       const e = err as { code?: ArtinareyErrorCode; message?: string };
       return toolFail(id, e.code ?? 'MAIL_REJECTED', e.message ?? 'mail rejected');
     }
+    const pending = [
+      ...pendingRecipients(record.to, record.to_ids),
+      ...pendingRecipients(record.cc, record.cc_ids),
+    ];
+    const delivered = [
+      ...deliveredRecipients(record.to, record.to_ids),
+      ...deliveredRecipients(record.cc, record.cc_ids),
+    ];
+    const sentText = pending.length === 0
+      ? `Sent ${record.id} to ${to.join(', ')}.`
+      : delivered.length === 0
+        ? `Queued ${record.id} for ${pending.join(', ')}: awaiting user creation.`
+        : `Sent ${record.id} to ${delivered.join(', ')}; queued for ${pending.join(', ')}: `
+          + 'awaiting user creation.';
     try {
       buildIndex(indexFile(ctx, identity.projectId), identity.storeDir);
     } catch (err) {
       // The mail is already committed: report its id and ask for a reindex, never a resend.
       let count = 0;
       try { count = unread(ctx, identity); } catch { /* the index is unavailable */ }
-      return toolOk(id, ok(`Sent ${record.id} to ${to.join(', ')}.\nIndex update failed: ${(err as Error).message}`,
+      return toolOk(id, ok(`${sentText}\nIndex update failed: ${(err as Error).message}`,
         count, 'run artinarey reindex'));
+    }
+    try {
+      await ctx.supervisor?.notifyMail(identity.projectId, record.id);
+    } catch (err) {
+      // The mail is committed; a failed wake leaves it unread for the next start.
+      console.error(`wake for ${record.id} failed: ${(err as Error).message ?? String(err)}`);
     }
     return toolOk(
       id,
-      ok(`Sent ${record.id} to ${to.join(', ')}.`, unread(ctx, identity), 'inbox'),
+      ok(sentText, unread(ctx, identity), 'inbox'),
     );
   }
 
@@ -576,37 +609,40 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     const mailId = str(params.id);
     const note = str(params.note);
     if (!mailId || !note) return toolFail(id, 'INVALID_INPUT', 'mark_done needs id and note');
+    const persona = personaRef(ctx, identity);
     const mail = queryMail(indexFile(ctx, identity.projectId))
-      .find((m) => m.id === mailId && addressedTo(m, identity.role!));
+      .find((m) => m.id === mailId && addressedTo(m, persona));
     if (!mail) return toolFail(id, 'NOT_FOUND', `no mail with id ${mailId} assigned to you`);
-    const roles = knownRoles(ctx, identity.projectId);
+    const personas = projectPersonas(ctx, identity.projectId);
+    const me = personas.find((candidate) => candidate.id === identity.personaId);
+    if (!me) return toolFail(id, 'NOT_FOUND', `unknown persona: ${identity.personaId ?? ''}`);
+    const sender = mail.fromId
+      ? personas.find((candidate) => candidate.id === mail.fromId)
+      : (personas.find((candidate) => candidate.name === mail.from)
+        ?? personas.find((candidate) => candidate.role === mail.from));
+    const senior = personas.find((candidate) => candidate.role === 'senior-dev');
     let receiptStatus = 'mailed a receipt';
-    if (!receiptExists(identity.storeDir, mailId, identity.role!)) {
-      const senderKnown = roles.includes(mail.from);
-      const seniorRegistered = roles.includes('senior-dev');
-      const needsSeniorCc = mail.from !== 'senior-dev' && mail.from !== 'user';
-      if (!senderKnown) {
+    if (!receiptExists(identity.storeDir, mailId, persona)) {
+      const isUser = (mail.fromId || mail.from) === 'user';
+      const needsSeniorCc = !isUser && sender?.role !== 'senior-dev';
+      if (!sender && !isUser) {
         // Completion is durable even if the original sender's persona was removed.
         receiptStatus = `no receipt sent because ${mail.from} is no longer registered`;
-      } else if (needsSeniorCc && !seniorRegistered) {
+      } else if (needsSeniorCc && !senior) {
         // A receipt to another persona needs a senior-dev cc, but that role is absent.
         receiptStatus = 'no receipt sent because senior-dev is not registered in this project';
       } else {
         try {
           await sendMail(identity.storeDir, {
-            from: identity.role!,
-            to: [mail.from],
-            cc: seniorRegistered && needsSeniorCc ? ['senior-dev'] : [],
+            from: me.name,
+            to: [sender?.id ?? 'user'],
+            cc: needsSeniorCc && senior ? ['senior-dev'] : [],
             subject: `Re: ${mail.subject}`,
             kind: 'receipt',
             action: 'done',
             in_reply_to: mailId,
             body: note,
-          }, {
-            knownPersonas: roles,
-            role: identity.role!,
-            sharedTasks: [],
-          });
+          }, { personas, sender: me });
         } catch (err) {
           return toolFail(id, 'MAIL_REJECTED', (err as Error).message);
         }
@@ -620,9 +656,9 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       return toolFail(id, 'INDEX_ERROR', (err as Error).message);
     }
     // The receipt is committed first; retries must not duplicate the completion event.
-    if (!hasTaskDone(identity.storeDir, identity.role!, mailId)) {
+    if (!hasTaskDone(identity.storeDir, persona, mailId)) {
       appendJournal(auditFile(identity.storeDir), {
-        type: 'task_done', id: mailId, persona: identity.role, note,
+        type: 'task_done', id: mailId, persona: persona.id, note,
         created_at: new Date().toISOString(),
       });
     }
@@ -641,6 +677,19 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       '## next', String(params.next ?? ''), '', '## blocked', String(params.blocked ?? ''), '',
     ].join('\n'));
     return toolOk(id, ok('Status updated.', unread(ctx, identity), 'inbox'));
+  }
+
+  if (request.method === 'todo') {
+    const auth = requireIdentity(id, ctx);
+    if ('response' in auth) return auth.response;
+    const { identity } = auth;
+    try {
+      const body = readTodo(identity.storeDir, identity.personaId!);
+      return toolOk(id, ok(body || 'No todo note yet.', unread(ctx, identity), 'inbox'));
+    } catch (err) {
+      const code = err instanceof ArtinareyError ? err.code : 'STORE_OFFLINE';
+      return toolFail(id, code, err instanceof Error ? err.message : String(err));
+    }
   }
 
   if (request.method === 'update_todo') {
@@ -689,6 +738,7 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     const body = str(params.body);
     const scopeInput = Array.isArray(params.scope)
       ? params.scope.filter((v): v is string => typeof v === 'string') : [];
+    const review = params.review === true;
     if (!assignee || !title || !body || scopeInput.length === 0) {
       return toolFail(id, 'INVALID_INPUT', 'assign_task needs persona_id, title, scope[] and body');
     }
@@ -727,11 +777,13 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
         return toolFail(id, 'INVALID_INPUT', 'scope must match the committed task');
       }
     } else {
-      try {
-        assertScopeAvailable(identity.storeDir, scope);
-      } catch (err) {
-        const e = err as { code?: ArtinareyErrorCode; message?: string };
-        return toolFail(id, e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
+      if (!review) {
+        try {
+          assertScopeAvailable(identity.storeDir, scope);
+        } catch (err) {
+          const e = err as { code?: ArtinareyErrorCode; message?: string };
+          return toolFail(id, e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
+        }
       }
       taskId = newId();
       const worktree = ctx.registry.worktrees.list(identity.projectId)
@@ -739,16 +791,19 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       createTask(identity.storeDir, {
         id: taskId, projectId: identity.projectId, title, scope, assignee: persona.role,
         status: 'in_progress', worktreeId: worktree?.id ?? null,
-        branch: worktree?.branch ?? null, createdAt: new Date().toISOString(),
+        branch: worktree?.branch ?? null, review: review || undefined,
+        createdAt: new Date().toISOString(),
       });
-      claimShared(identity.storeDir, taskId, scope);
+      if (!review) claimShared(identity.storeDir, taskId, scope);
     }
-    if (!taskMailExists(identity.storeDir, taskId!)) {
+    let taskMailId = taskMailFor(identity.storeDir, taskId!);
+    if (!taskMailId) {
       try {
-        await sendMail(identity.storeDir, {
-          from: identity.role!, to: [persona.role], subject: `Task: ${title}`,
+        const record = await sendMail(identity.storeDir, {
+          from: personaRef(ctx, identity).name, to: [persona.name], subject: `Task: ${title}`,
           kind: 'task', action: body, body, in_reply_to: taskId,
-        }, { knownPersonas: knownRoles(ctx, identity.projectId), role: identity.role!, sharedTasks: [] });
+        }, mailContext(ctx, identity));
+        taskMailId = record.id;
       } catch (err) {
         const e = err as { code?: ArtinareyErrorCode; message?: string };
         const code = e.code === 'MAIL_PARTIAL' ? 'MAIL_PARTIAL' : 'MAIL_REJECTED';
@@ -759,6 +814,13 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       buildIndex(indexFile(ctx, identity.projectId), identity.storeDir);
     } catch (err) {
       return taskFail(id, 'INDEX_ERROR', (err as Error).message, taskId!);
+    }
+    if (taskMailId) {
+      try {
+        await ctx.supervisor?.notifyMail(identity.projectId, taskMailId);
+      } catch (err) {
+        console.error(`wake for ${taskMailId} failed: ${(err as Error).message ?? String(err)}`);
+      }
     }
     return toolOk(id, ok(`Assigned ${taskId} to ${persona.role}.`, unread(ctx, identity), 'inbox'));
   }
@@ -785,16 +847,25 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       const e = err as { code?: ArtinareyErrorCode; message?: string };
       return toolFail(id, e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
     }
+    let requestMailId: string | undefined;
     try {
-      await sendMail(identity.storeDir, {
-        from: identity.role!, to: ['senior-dev'], subject: `Scope request: ${task.title}`,
+      const record = await sendMail(identity.storeDir, {
+        from: personaRef(ctx, identity).name, to: ['senior-dev'], subject: `Scope request: ${task.title}`,
         kind: 'question', action: `approve scope for ${taskId}`,
         body: `Task ${taskId} requests: ${added.join(', ')}\nReason: ${reason}`,
         in_reply_to: taskId,
-      }, { knownPersonas: knownRoles(ctx, identity.projectId), role: identity.role!, sharedTasks: [] });
+      }, mailContext(ctx, identity));
+      requestMailId = record.id;
       buildIndex(indexFile(ctx, identity.projectId), identity.storeDir);
     } catch (err) {
       return toolFail(id, 'MAIL_REJECTED', (err as Error).message);
+    }
+    if (requestMailId) {
+      try {
+        await ctx.supervisor?.notifyMail(identity.projectId, requestMailId);
+      } catch (err) {
+        console.error(`wake for ${requestMailId} failed: ${(err as Error).message ?? String(err)}`);
+      }
     }
     return toolOk(id, ok(`Scope request for ${taskId} sent to the senior dev.`,
       unread(ctx, identity), 'inbox'));
@@ -837,7 +908,7 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     if (task.assignee !== identity.role) {
       return toolFail(id, 'FORBIDDEN_ROLE', 'only the assignee may update a task');
     }
-    if (task.status === 'done' && status !== 'done') {
+    if (task.status === 'done' && status !== 'done' && !task.review) {
       // Done released the lease; reactivation must win it back before status changes.
       try {
         assertScopeAvailable(identity.storeDir, task.scope, taskId);

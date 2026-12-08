@@ -10,7 +10,7 @@ function context(overrides: Record<string, unknown> = {}): RpcContext {
 test('supervisor routing recognises only its own methods', () => {
   for (const method of [
     'approvals', 'approval_status', 'approve', 'auto_approve',
-    'sessions', 'stop_session', 'evaluate_permission',
+    'sessions', 'stop_session', 'cancel_launches', 'evaluate_permission',
   ]) {
     assert.equal(isSupervisorMethod(method), true, method);
   }
@@ -98,12 +98,16 @@ test('auto_approve requires a worktree and a boolean', async () => {
 
 test('sessions and stop_session require ids', async () => {
   let interruptResolved = false;
+  const cancelled: string[][] = [];
   const ctx = context({
     sessions: () => [{ id: 's1', status: 'running' }],
     stopSession: async (id: string) => {
       await Promise.resolve();
       interruptResolved = true;
       return id === 's1';
+    },
+    cancelLaunches: (projectId: string, worktreeId?: string) => {
+      cancelled.push([projectId, worktreeId ?? '']);
     },
   });
   const missingProject = await handleSupervisorRequest({
@@ -126,6 +130,20 @@ test('sessions and stop_session require ids', async () => {
   assert.equal(stopped.ok, true);
   assert.equal(interruptResolved, true, 'stop_session awaits the interrupt before replying');
   if (stopped.ok) assert.equal((stopped.result as { stopped: boolean }).stopped, true);
+
+  const missingCancel = await handleSupervisorRequest({
+    id: '5', method: 'cancel_launches',
+  }, ctx);
+  assert.equal(missingCancel.ok, false);
+  const cancelledProject = await handleSupervisorRequest({
+    id: '6', method: 'cancel_launches', params: { projectId: 'p' },
+  }, ctx);
+  assert.equal(cancelledProject.ok, true);
+  const cancelledWorktree = await handleSupervisorRequest({
+    id: '7', method: 'cancel_launches', params: { projectId: 'p', worktreeId: 'w1' },
+  }, ctx);
+  assert.equal(cancelledWorktree.ok, true);
+  assert.deepEqual(cancelled, [['p', ''], ['p', 'w1']]);
 });
 
 test('evaluate_permission requires project, worktree and session and forwards resources', async () => {
@@ -166,6 +184,45 @@ test('evaluate_permission requires project, worktree and session and forwards re
     projectId: 'p', worktreeId: 'wt', sessionId: 's1', action: 'shell',
     resources: ['curl https://x.test'], command: 'curl https://x.test',
   });
+});
+
+test('session_idle rejects an invalid background list and forwards a string list', async () => {
+  const seen: string[][] = [];
+  const ctx = context({
+    sessionIdle: async (
+      _projectId: string, _worktreeId: string, _sessionId: string, background: string[],
+    ) => {
+      seen.push(background);
+      return background.length === 0;
+    },
+  });
+  const base = { projectId: 'p', worktreeId: 'wt', sessionId: 's1' };
+  for (const background of [[42], 'child-1', { id: 'child-1' }, [null]]) {
+    const response = await handleSupervisorRequest({
+      id: 'bad', method: 'session_idle', params: { ...base, background },
+    }, ctx);
+    assert.equal(response.ok, false, JSON.stringify(background));
+    if (!response.ok) assert.equal(response.error.code, 'INVALID_INPUT', JSON.stringify(background));
+  }
+  assert.deepEqual(seen, [], 'a rejected report never reaches the supervisor');
+
+  const empty = await handleSupervisorRequest({
+    id: '1', method: 'session_idle', params: { ...base, background: [] },
+  }, ctx);
+  assert.equal(empty.ok, true);
+  if (empty.ok) assert.equal((empty.result as { released: boolean }).released, true);
+
+  const omitted = await handleSupervisorRequest({
+    id: '2', method: 'session_idle', params: base,
+  }, ctx);
+  assert.equal(omitted.ok, true);
+
+  const busy = await handleSupervisorRequest({
+    id: '3', method: 'session_idle', params: { ...base, background: ['child-1'] },
+  }, ctx);
+  assert.equal(busy.ok, true);
+  if (busy.ok) assert.equal((busy.result as { released: boolean }).released, false);
+  assert.deepEqual(seen, [[], [], ['child-1']]);
 });
 
 test('an unknown supervisor method is NOT_FOUND with a typed error', async () => {
