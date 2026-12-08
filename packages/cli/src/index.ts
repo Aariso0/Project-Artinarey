@@ -5,10 +5,11 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   adoptWorktree, branchChangedFiles, buildIndex, changedFiles, claimPersona,
-  createPersona, createWorktree, findMarker,
-  listGitWorktrees, loadConfig, openRegistry, planWorktree, readPersona, readTasks,
+  createPersona, createWorktree, deleteProject, findMarker,
+  listGitWorktrees, loadConfig, openRegistry, planWorktree, readPersona, readTasks, writePersona,
   reconcileWorktrees, rehomePersona, releasePersona, removeWorktree, resolveIdentity, resolveRepo,
-  resolveXdgPaths, roster, rollbackFailedClaim, saveConfig, uncoveredFiles,
+  resolvePendingMail, resolveXdgPaths, roster, rollbackFailedClaim, saveConfig, uncoveredFiles,
+  unregisterProject, unregisterWorktree,
   ArtinareyError, cloneProjectInto, connectOpencodeAt, InvalidOpencodeConfigError,
   opencodeGlobalConfigPath, registerProjectAt,
 } from '@artinarey/core';
@@ -57,13 +58,68 @@ function resolvePersona(registry: RegistryHandle, projectId: string, token: stri
 }
 
 function resolveWorktree(registry: RegistryHandle, token: string): Resolution {
-  const matches = registry.projects.list()
-    .flatMap((project) => registry.worktrees.list(project.id))
-    .filter((worktree) => worktree.id === token || worktree.path === token
-      || basename(worktree.path) === token || worktree.branch === token
-      || worktree.branch === `artinarey/${token}`);
+  const worktrees = registry.projects.list()
+    .flatMap((project) => registry.worktrees.list(project.id));
+  const exact = worktrees.find((worktree) => worktree.id === token);
+  if (exact) return { id: exact.id };
+  const matches = worktrees.filter((worktree) => worktree.path === token
+    || basename(worktree.path) === token || worktree.branch === token
+    || worktree.branch === `artinarey/${token}`);
   if (matches.length > 1) return { error: `ambiguous worktree: ${token}` };
   return { id: matches[0]?.id };
+}
+
+function localWorktree(registry: RegistryHandle, projectId: string, token: string): Resolution {
+  const rows = registry.worktrees.list(projectId);
+  const exact = rows.find((worktree) => worktree.id === token);
+  if (exact) return { id: exact.id };
+  const matches = rows.filter((worktree) => basename(worktree.path) === token
+    || worktree.branch === token || worktree.branch === `artinarey/${token}`);
+  if (matches.length > 1) return { error: `ambiguous worktree: ${token}` };
+  return { id: matches[0]?.id };
+}
+
+async function stopProjectSessions(
+  paths: ReturnType<typeof resolveXdgPaths>, projectId: string,
+): Promise<void> {
+  if (!(await daemonStatus(paths))) return;
+  const cancelled = await callDaemon(paths, 'cancel_launches', { projectId });
+  if (!cancelled.ok) throw new ArtinareyError('STORE_OFFLINE', cancelled.error.message);
+  const listed = await callDaemon(paths, 'sessions', { projectId });
+  if (!listed.ok) throw new ArtinareyError('STORE_OFFLINE', listed.error.message);
+  const sessions = (listed.result as { sessions?: Array<{ id: string; status: string }> }).sessions ?? [];
+  for (const session of sessions) {
+    if (session.status !== 'running') continue;
+    const stopped = await callDaemon(paths, 'stop_session', { id: session.id }, 30000);
+    if (!stopped.ok) throw new ArtinareyError('STORE_OFFLINE', stopped.error.message);
+    if (!(stopped.result as { stopped?: boolean }).stopped) {
+      throw new ArtinareyError('STORE_OFFLINE', `session did not stop: ${session.id}`);
+    }
+  }
+}
+
+function personaHomes(
+  registry: RegistryHandle, project: { id: string; storeDir: string }, worktreeId: string,
+): Array<{ id: string; state: ReturnType<typeof readPersona> }> {
+  const homes: Array<{ id: string; state: ReturnType<typeof readPersona> }> = [];
+  for (const persona of registry.personas.list(project.id)) {
+    const state = readPersona(project.storeDir, persona.id);
+    if (state.home_worktree_id === worktreeId) homes.push({ id: persona.id, state });
+  }
+  return homes;
+}
+
+function clearPersonaHomes(
+  project: { storeDir: string }, homes: Array<{ id: string; state: ReturnType<typeof readPersona> }>,
+  worktreeId: string,
+): void {
+  for (const { id, state } of homes) {
+    try {
+      writePersona(project.storeDir, id, { ...state, home_worktree_id: null });
+    } catch (err) {
+      console.error(`warning: worktree ${worktreeId} was removed but persona ${id} still points at it: ${(err as Error).message}`);
+    }
+  }
 }
 
 /** Bindings have no by-persona lookup, so find the worktree this persona came from. */
@@ -170,6 +226,63 @@ export async function main(
     }
   }
 
+  if (command === 'project' && args[0] === 'remove') {
+    const projectId = args[1];
+    if (!projectId || projectId.startsWith('--')) {
+      console.error('usage: artinarey project remove <project-id>');
+      return 2;
+    }
+    try {
+      const paths = resolveXdgPaths(env);
+      await stopProjectSessions(paths, projectId);
+      const registry = openRegistry(paths.registryFile);
+      try {
+        const result = unregisterProject(registry, projectId);
+        console.log(`unregistered project ${projectId}`);
+        if (!result.auditWritten) {
+          console.error(`warning: project unregistered but audit event was not written: ${result.auditError ?? 'unknown error'}`);
+        }
+        return 0;
+      } finally {
+        registry.close();
+      }
+    } catch (err) {
+      console.error(`project remove failed: ${(err as Error).message}`);
+      return 1;
+    }
+  }
+
+  if (command === 'project' && args[0] === 'delete') {
+    const projectId = args[1];
+    if (!projectId || projectId.startsWith('--') || !args.includes('--yes')) {
+      console.error('usage: artinarey project delete <project-id> --yes');
+      return 2;
+    }
+    try {
+      const paths = resolveXdgPaths(env);
+      await stopProjectSessions(paths, projectId);
+      const registry = openRegistry(paths.registryFile);
+      try {
+        const result = deleteProject(registry, projectId);
+        console.log(`deleted project ${projectId}`);
+        if (!result.auditWritten) {
+          console.error(`warning: project deleted but audit event was not written: ${result.auditError ?? 'unknown error'}`);
+        }
+        return 0;
+      } finally {
+        registry.close();
+      }
+    } catch (err) {
+      console.error(`project delete failed: ${(err as Error).message}`);
+      return 1;
+    }
+  }
+
+  if (command === 'project') {
+    console.error('usage: artinarey project open <path> | clone <url> <folder> | remove <project-id> | delete <project-id> --yes');
+    return 2;
+  }
+
   if (command === 'worktree' && args[0] === 'new') {
     const name = args[1];
     const yes = args.includes('--yes');
@@ -269,18 +382,24 @@ export async function main(
           console.error(`unknown project: ${marker.marker.project_id}`);
           return 1;
         }
-        const rows = registry.worktrees.list(project.id);
-        const row = rows.find((wt) => wt.id === name)
-          ?? rows.find((wt) => basename(wt.path) === name)
-          ?? rows.find((wt) => wt.branch === name || wt.branch === `artinarey/${name}`);
+        const resolved = localWorktree(registry, project.id, name);
+        if (resolved.error) {
+          console.error(resolved.error);
+          return 1;
+        }
+        const row = resolved.id
+          ? registry.worktrees.list(project.id).find((worktree) => worktree.id === resolved.id)
+          : undefined;
         if (!row) {
           console.error(`unknown worktree: ${name}`);
           return 1;
         }
-        const removal = removeWorktree(registry, project.id, row.id);
-        console.log(`removed ${row.path}`);
+        const homes = personaHomes(registry, project, row.id);
+        const removal = unregisterWorktree(registry, project.id, row.id);
+        clearPersonaHomes(project, homes, row.id);
+        console.log(`unregistered ${row.path}`);
         if (!removal.auditWritten) {
-          console.error(`warning: worktree removed but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
+          console.error(`warning: worktree unregistered but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
         }
         return 0;
       } finally {
@@ -292,9 +411,57 @@ export async function main(
     }
   }
 
+  if (command === 'worktree' && args[0] === 'delete') {
+    const name = args[1];
+    if (!name || name.startsWith('--') || !args.includes('--yes')) {
+      console.error('usage: artinarey worktree delete <name> --yes');
+      return 2;
+    }
+    try {
+      const marker = findMarker(cwd);
+      if (!marker) {
+        console.error('no .artinarey.json found; run artinarey init');
+        return 1;
+      }
+      const registry = openRegistry(resolveXdgPaths(env).registryFile);
+      try {
+        const project = registry.projects.get(marker.marker.project_id);
+        if (!project) {
+          console.error(`unknown project: ${marker.marker.project_id}`);
+          return 1;
+        }
+        const resolved = localWorktree(registry, project.id, name);
+        if (resolved.error) {
+          console.error(resolved.error);
+          return 1;
+        }
+        const row = resolved.id
+          ? registry.worktrees.list(project.id).find((worktree) => worktree.id === resolved.id)
+          : undefined;
+        if (!row) {
+          console.error(`unknown worktree: ${name}`);
+          return 1;
+        }
+        const homes = personaHomes(registry, project, row.id);
+        const removal = removeWorktree(registry, project.id, row.id);
+        clearPersonaHomes(project, homes, row.id);
+        console.log(`deleted ${row.path}`);
+        if (!removal.auditWritten) {
+          console.error(`warning: worktree deleted but audit event was not written: ${removal.auditError ?? 'unknown error'}`);
+        }
+        return 0;
+      } finally {
+        registry.close();
+      }
+    } catch (err) {
+      console.error(`worktree delete failed: ${(err as Error).message}`);
+      return 1;
+    }
+  }
+
   if (command === 'worktree') {
     if (args[0] !== 'list') {
-      console.error('usage: artinarey worktree new <name> [--base REF] [--yes] | adopt <path> | remove <name> | list');
+      console.error('usage: artinarey worktree new <name> [--base REF] [--yes] | adopt <path> | remove <name> | delete <name> --yes | list');
       return 2;
     }
     try {
@@ -366,9 +533,18 @@ export async function main(
 
         if (subcommand === 'new') {
           const role = args[1]!.trim();
-          const name = args[2] ?? role;
+          const name = args[2]?.trim();
           validateNewPersonaRole(registry, project.id, role);
           const id = createPersona(registry, project.storeDir, project.id, role, name);
+          const persona = registry.personas.get(id);
+          if (persona && resolvePendingMail(project.storeDir, persona).length > 0) {
+            const paths = resolveXdgPaths(env);
+            try {
+              buildIndex(join(paths.cacheRoot, project.id, 'index.sqlite'), project.storeDir);
+            } catch (err) {
+              console.error(`mail index rebuild failed: ${(err as Error).message}`);
+            }
+          }
           console.log(`created ${id} (${role})`);
           return 0;
         }

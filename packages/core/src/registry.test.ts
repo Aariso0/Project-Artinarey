@@ -94,6 +94,71 @@ function createLegacySessionsRegistry(file: string) {
   return { projectId, personaId, worktreeId };
 }
 
+/** Writes a database whose personas table is unique by role and allows duplicate names. */
+function createLegacyPersonasRegistry(file: string) {
+  const projectId = newId();
+  const otherProjectId = newId();
+  const first = newId();
+  const second = newId();
+  const third = newId();
+  const fourth = newId();
+  const db = new Database(file);
+  db.exec(`
+    CREATE TABLE projects (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, repo_common_dir TEXT NOT NULL,
+      store_dir TEXT NOT NULL, created_at TEXT NOT NULL, schema_version INTEGER NOT NULL
+    );
+    CREATE TABLE personas (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+      role TEXT NOT NULL, name TEXT NOT NULL, vendor TEXT, last_vendor_session_id TEXT,
+      UNIQUE(project_id, role)
+    );
+  `);
+  const now = '2026-12-01T00:00:00Z';
+  const insertProject = db.prepare(`INSERT INTO projects
+    (id, name, repo_common_dir, store_dir, created_at, schema_version)
+    VALUES (?, ?, ?, ?, ?, 1)`);
+  insertProject.run(projectId, 'Legacy', '/legacy/.git', '/legacy/store', now);
+  insertProject.run(otherProjectId, 'Other', '/other/.git', '/other/store', now);
+  const insertPersona = db.prepare(`INSERT INTO personas
+    (id, project_id, role, name, vendor, last_vendor_session_id)
+    VALUES (?, ?, ?, ?, NULL, NULL)`);
+  insertPersona.run(first, projectId, 'dev-auth', 'Dev');
+  insertPersona.run(second, projectId, 'dev-ui', 'dev');
+  insertPersona.run(third, projectId, 'qa', 'Dev');
+  insertPersona.run(fourth, otherProjectId, 'dev-auth', 'Dev');
+  db.close();
+  return { projectId, otherProjectId, first, second, third, fourth };
+}
+
+test('personas: legacy duplicate names migrate without changing ids and stay retryable', () => {
+  const file = join(tmpdir(), `artinarey-registry-${newId()}.sqlite`);
+  const { projectId, otherProjectId, first, second, third, fourth } =
+    createLegacyPersonasRegistry(file);
+
+  const db = openRegistry(file);
+  const names = new Map(db.personas.list(projectId).map((p) => [p.id, p.name]));
+  assert.deepEqual([...names.keys()], [first, second, third]);
+  assert.equal(new Set([...names.values()].map((n) => n.toLowerCase())).size, 3);
+  assert.equal(names.get(first), 'Dev');
+  assert.equal(names.get(second), 'dev (2)');
+  assert.equal(names.get(third), 'Dev (3)');
+  assert.equal(db.personas.get(fourth)?.name, 'Dev');
+  assert.equal(db.personas.get(fourth)?.projectId, otherProjectId);
+  db.close();
+
+  const reopened = openRegistry(file);
+  assert.deepEqual(reopened.personas.list(projectId).map((p) => p.name), [...names.values()]);
+  reopened.close();
+
+  const raw = new Database(file, { readonly: true });
+  const schema = raw.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'personas'",
+  ).get() as { sql: string };
+  assert.match(schema.sql, /COLLATE NOCASE/i);
+  raw.close();
+});
+
 test('projects: create assigns an id, get and list round-trip', () => {
   const db = openTempRegistry();
   const a = db.projects.create({ name: 'Alpha', repoCommonDir: '/r/a/.git', storeDir: '/d/a' });

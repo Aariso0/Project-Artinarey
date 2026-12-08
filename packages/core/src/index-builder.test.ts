@@ -6,7 +6,16 @@ import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import { newId } from './ids.ts';
 import { buildIndex, queryMail, type IndexedMail } from './index-builder.ts';
-import { sendMail } from './mail.ts';
+import { sendMail, type MailContext } from './mail.ts';
+
+const devA = { id: 'p-dev-a', name: 'developer A', role: 'developer', homeWorktreeId: 'wt-1' };
+const devB = { id: 'p-dev-b', name: 'developer B', role: 'developer', homeWorktreeId: 'wt-1' };
+const senior = { id: 'p-senior', name: 'Lead', role: 'senior-dev', homeWorktreeId: 'main' };
+const people = [devA, devB, senior];
+
+function context(now: Date): MailContext {
+  return { personas: people, sender: devA, now };
+}
 
 function tempDir(prefix: string): string {
   const dir = join(tmpdir(), `${prefix}-${newId()}`);
@@ -18,17 +27,13 @@ async function seedThree(store: string): Promise<string[]> {
   const ids: string[] = [];
   for (const [i, subject] of ['one', 'two', 'three'].entries()) {
     const record = await sendMail(store, {
-      from: 'dev-a',
+      from: 'developer A',
       to: ['senior-dev'],
       subject,
       kind: 'status',
       action: `review ${subject}`,
       body: `body ${subject}`,
-    }, {
-      knownPersonas: ['dev-a', 'senior-dev'],
-      role: 'dev-a',
-      now: new Date(Date.UTC(2026, 10, 23, 10, i, 0)),
-    });
+    }, context(new Date(Date.UTC(2026, 10, 23, 10, i, 0))));
     ids.push(record.id);
   }
   return ids;
@@ -48,8 +53,10 @@ test('buildIndex indexes mail files ordered by id and skips malformed files', as
 
   const mails = queryMail(indexFile);
   assert.deepEqual(mails.map((m: IndexedMail) => m.id), [...ids].sort());
-  assert.deepEqual(mails[0]!.to, ['senior-dev']);
-  assert.equal(mails[0]!.from, 'dev-a');
+  assert.deepEqual(mails[0]!.to, ['Lead']);
+  assert.deepEqual(mails[0]!.toIds, ['p-senior']);
+  assert.equal(mails[0]!.from, 'developer A');
+  assert.equal(mails[0]!.fromId, 'p-dev-a');
   assert.equal(mails[0]!.kind, 'status');
 });
 
@@ -73,20 +80,18 @@ test('buildIndex stores frontmatter cc and queryMail matches cc recipients', asy
   const store = tempDir('artinarey-index-store');
   const indexFile = join(tempDir('artinarey-index-cache'), 'index.sqlite');
   const record = await sendMail(store, {
-    from: 'dev-a', to: ['senior-dev'], cc: ['dev-b', 'senior-dev'],
+    from: 'developer A', to: ['senior-dev'], cc: ['developer B', 'senior-dev'],
     subject: 'cc mail', kind: 'status', action: 'review', body: 'body',
-  }, {
-    knownPersonas: ['dev-a', 'senior-dev', 'dev-b'],
-    role: 'dev-a',
-    now: new Date('2026-11-23T10:15:00Z'),
-  });
+  }, context(new Date('2026-11-23T10:15:00Z')));
 
   buildIndex(indexFile, store);
 
   const mails = queryMail(indexFile);
   assert.equal(mails.length, 1);
-  assert.deepEqual(mails[0]?.cc, ['dev-b', 'senior-dev']);
-  assert.deepEqual(queryMail(indexFile, { recipient: 'dev-b' }).map((m) => m.id), [record.id]);
+  assert.deepEqual(mails[0]?.cc, ['developer B', 'Lead']);
+  assert.deepEqual(mails[0]?.ccIds, ['p-dev-b', 'p-senior']);
+  assert.deepEqual(queryMail(indexFile, { recipient: 'developer B' }).map((m) => m.id), [record.id]);
+  assert.deepEqual(queryMail(indexFile, { recipient: 'p-dev-b' }).map((m) => m.id), [record.id]);
   assert.deepEqual(queryMail(indexFile, { recipient: 'senior-dev' }).map((m) => m.id), [record.id]);
 });
 
@@ -94,13 +99,9 @@ test('buildIndex migrates an existing index that has no cc_json column', async (
   const store = tempDir('artinarey-index-store');
   const indexFile = join(tempDir('artinarey-index-cache'), 'index.sqlite');
   await sendMail(store, {
-    from: 'dev-a', to: ['senior-dev'], cc: ['dev-b', 'senior-dev'],
+    from: 'developer A', to: ['senior-dev'], cc: ['developer B', 'senior-dev'],
     subject: 'legacy', kind: 'status', action: 'review', body: 'body',
-  }, {
-    knownPersonas: ['dev-a', 'senior-dev', 'dev-b'],
-    role: 'dev-a',
-    now: new Date('2026-11-23T10:15:00Z'),
-  });
+  }, context(new Date('2026-11-23T10:15:00Z')));
   const legacy = new Database(indexFile);
   legacy.exec(`CREATE TABLE mail (
     id TEXT PRIMARY KEY, thread TEXT NOT NULL, from_id TEXT NOT NULL,
@@ -115,7 +116,7 @@ test('buildIndex migrates an existing index that has no cc_json column', async (
   const columns = raw.pragma('table_info(mail)') as Array<{ name: string }>;
   assert.equal(columns.some((c) => c.name === 'cc_json'), true);
   raw.close();
-  assert.deepEqual(queryMail(indexFile)[0]?.cc, ['dev-b', 'senior-dev']);
+  assert.deepEqual(queryMail(indexFile)[0]?.cc, ['developer B', 'Lead']);
 });
 
 test('queryMail reads a populated legacy mail table without cc_json', () => {
@@ -136,8 +137,9 @@ test('queryMail reads a populated legacy mail table without cc_json', () => {
 
   // No buildIndex: the derived index may still be in its pre-cc_json shape.
   assert.deepEqual(queryMail(indexFile), [{
-    id: 'legacy-id', thread: 'legacy-thread', from: 'dev-a',
-    to: ['senior-dev'], cc: [], subject: 'legacy subject', kind: 'status',
+    id: 'legacy-id', thread: 'legacy-thread', from: 'dev-a', fromId: 'dev-a',
+    to: ['senior-dev'], toIds: [], toRoles: [], cc: [], ccIds: [], ccRoles: [],
+    subject: 'legacy subject', kind: 'status', worktree: '',
     createdAt: '2026-11-23T10:15:00Z', file: '/store/mail/2026/11/legacy-id.md',
   }]);
   assert.deepEqual(queryMail(indexFile, { recipient: 'senior-dev' }).map((m) => m.id),
