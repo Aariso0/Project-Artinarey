@@ -7,7 +7,7 @@ import {
   buildIndex, claimShared, createPersona, createTask, newId, openRegistry, readPersona, readTasks,
   readTodo, rehomePersona, releaseShared, resolveApproval, resolveXdgPaths, sendMail, sharedOwners,
   uncoveredFiles, updateTask, writeMarker, writePersona, writeTodo,
-  type Identity, type MailContext,
+  type Identity,
 } from '@artinarey/core';
 import {
   readChatSettlementState, SessionSupervisor, spawnNotifier,
