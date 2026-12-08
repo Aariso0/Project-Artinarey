@@ -82,10 +82,10 @@ const SCHEMA = `
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),
     role TEXT NOT NULL,
-    name TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
     vendor TEXT,
     last_vendor_session_id TEXT,
-    UNIQUE(project_id, role)
+    UNIQUE(project_id, name)
   );
   CREATE TABLE IF NOT EXISTS bindings (
     persona_id TEXT PRIMARY KEY REFERENCES personas(id),
@@ -167,6 +167,18 @@ function toMove(r: MoveRow): MoveEvent {
   };
 }
 
+function personaWrite(action: () => void, name: string): void {
+  try {
+    action();
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+      throw new ArtinareyError('INVALID_INPUT', `persona name already taken: ${name}`);
+    }
+    throw err;
+  }
+}
+
 export type Registry = {
   projects: {
     create(input: ProjectInput): Project;
@@ -174,6 +186,7 @@ export type Registry = {
     list(): Project[];
     /** Move is the only reason a registered store path changes. */
     updateStoreDir(id: string, storeDir: string): void;
+    delete(id: string): void;
   };
   worktrees: {
     upsert(input: WorktreeInput): void;
@@ -186,6 +199,7 @@ export type Registry = {
     list(projectId: string): Persona[];
     /** Records the vendor session id from a daemon-launched session. */
     setVendor(id: string, vendor: string, vendorSessionId: string): void;
+    rename(id: string, name: string): void;
     delete(id: string): void;
   };
   bindings: {
@@ -198,10 +212,12 @@ export type Registry = {
     end(id: string, endedAt: string): void;
     list(projectId: string): SessionEvent[];
     deleteForWorktree(worktreeId: string): void;
+    deleteForProject(projectId: string): void;
   };
   moves: {
     append(event: MoveInput): void;
     list(projectId: string): MoveEvent[];
+    deleteForProject(projectId: string): void;
   };
   /** Local per-worktree toggles. Pending approvals live in the project's store. */
   settings: {
@@ -225,6 +241,49 @@ export function openRegistry(file: string): Registry {
   if (!sessionColumns.some((column) => column.name === 'created_binding')) {
     db.exec('ALTER TABLE sessions ADD COLUMN created_binding INTEGER NOT NULL DEFAULT 0');
   }
+  const personaSchema = db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'personas'",
+  ).get() as { sql: string } | undefined;
+  if (personaSchema && !/COLLATE\s+NOCASE/i.test(personaSchema.sql)) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.transaction(() => {
+        db.exec(`
+          DROP TABLE IF EXISTS personas_unique_name;
+          CREATE TABLE personas_unique_name (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id),
+            role TEXT NOT NULL,
+            name TEXT NOT NULL COLLATE NOCASE,
+            vendor TEXT,
+            last_vendor_session_id TEXT,
+            UNIQUE(project_id, name)
+          );
+        `);
+        const rows = db.prepare('SELECT * FROM personas ORDER BY project_id, id')
+          .all() as PersonaRow[];
+        const taken = new Map<string, Set<string>>();
+        const insert = db.prepare(`INSERT INTO personas_unique_name
+          (id, project_id, role, name, vendor, last_vendor_session_id)
+          VALUES (?, ?, ?, ?, ?, ?)`);
+        for (const row of rows) {
+          const used = taken.get(row.project_id) ?? new Set<string>();
+          taken.set(row.project_id, used);
+          let name = row.name;
+          let suffix = 2;
+          while (used.has(name.toLowerCase())) {
+            name = `${row.name} (${suffix})`;
+            suffix += 1;
+          }
+          used.add(name.toLowerCase());
+          insert.run(row.id, row.project_id, row.role, name, row.vendor, row.last_vendor_session_id);
+        }
+        db.exec('DROP TABLE personas; ALTER TABLE personas_unique_name RENAME TO personas;');
+      })();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
 
   return {
     projects: {
@@ -245,6 +304,9 @@ export function openRegistry(file: string): Registry {
       updateStoreDir(id, storeDir) {
         const result = db.prepare('UPDATE projects SET store_dir = ? WHERE id = ?').run(storeDir, id);
         if (result.changes === 0) throw new ArtinareyError('NOT_FOUND', `unknown project: ${id}`);
+      },
+      delete(id) {
+        db.prepare('DELETE FROM projects WHERE id = ?').run(id);
       },
     },
     worktrees: {
@@ -270,9 +332,11 @@ export function openRegistry(file: string): Registry {
     personas: {
       create(input) {
         const id = newId();
-        db.prepare(`INSERT INTO personas (id, project_id, role, name, vendor, last_vendor_session_id)
-                    VALUES (?, ?, ?, ?, ?, ?)`)
-          .run(id, input.projectId, input.role, input.name, input.vendor ?? null, input.lastVendorSessionId ?? null);
+        personaWrite(() => {
+          db.prepare(`INSERT INTO personas (id, project_id, role, name, vendor, last_vendor_session_id)
+                      VALUES (?, ?, ?, ?, ?, ?)`)
+            .run(id, input.projectId, input.role, input.name, input.vendor ?? null, input.lastVendorSessionId ?? null);
+        }, input.name);
         return toPersona(db.prepare('SELECT * FROM personas WHERE id = ?').get(id) as PersonaRow);
       },
       get(id) {
@@ -286,6 +350,12 @@ export function openRegistry(file: string): Registry {
       setVendor(id, vendor, vendorSessionId) {
         db.prepare(`UPDATE personas SET vendor = ?, last_vendor_session_id = ? WHERE id = ?`)
           .run(vendor, vendorSessionId, id);
+      },
+      rename(id, name) {
+        personaWrite(() => {
+          const result = db.prepare('UPDATE personas SET name = ? WHERE id = ?').run(name, id);
+          if (result.changes === 0) throw new ArtinareyError('NOT_FOUND', `unknown persona: ${id}`);
+        }, name);
       },
       delete(id) {
         db.prepare('DELETE FROM personas WHERE id = ?').run(id);
@@ -334,6 +404,9 @@ export function openRegistry(file: string): Registry {
       deleteForWorktree(worktreeId) {
         db.prepare('DELETE FROM sessions WHERE worktree_id = ?').run(worktreeId);
       },
+      deleteForProject(projectId) {
+        db.prepare('DELETE FROM sessions WHERE project_id = ?').run(projectId);
+      },
     },
     moves: {
       append(event) {
@@ -344,6 +417,9 @@ export function openRegistry(file: string): Registry {
       list(projectId) {
         return (db.prepare('SELECT * FROM moves WHERE project_id = ? ORDER BY id')
           .all(projectId) as MoveRow[]).map(toMove);
+      },
+      deleteForProject(projectId) {
+        db.prepare('DELETE FROM moves WHERE project_id = ?').run(projectId);
       },
     },
     settings: {

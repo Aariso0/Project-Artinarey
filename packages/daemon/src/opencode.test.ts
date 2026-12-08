@@ -193,6 +193,93 @@ test('stopServe kills the recorded pid and clears the handle', async () => {
   }
 });
 
+test('readMessages and readSessionStatus read the vendor session over REST', async () => {
+  const s = setup();
+  try {
+    const messages = [
+      {
+        info: { id: 'msg_1', role: 'user', time: { created: 1000 } },
+        parts: [{ type: 'text', text: 'hello' }],
+      },
+      {
+        info: { id: 'msg_2', role: 'assistant', time: { created: 2000, completed: 2500 } },
+        parts: [{ type: 'reasoning', text: 'thinking' }, { type: 'text', text: 'real reply' }],
+      },
+    ];
+    const expected = messages.map((row) => ({ ...row.info, parts: row.parts }));
+    const { fetchImpl, calls } = fakeFetch((call) => ({
+      ok: true,
+      status: 200,
+      body: call.url.endsWith('/message') ? messages
+        : call.url.endsWith('/api/session/active')
+          ? { data: { 'vendor-1': { type: 'running' }, 'vendor-2': { type: 'retry' } } }
+          : {},
+    }));
+    const serve = new OpencodeAdapter({
+      stateFile: s.stateFile, logDir: s.logDir, fetchImpl,
+    });
+    const state: ServeState = {
+      pid: process.pid, port: 45678, password: 'secret', startedAt: 'now',
+    };
+
+    assert.deepEqual(await serve.readMessages(state, 'vendor-1'), expected);
+    assert.equal(await serve.readSessionStatus(state, 'vendor-1'), 'busy');
+    assert.equal(await serve.readSessionStatus(state, 'vendor-2'), 'retry');
+    assert.equal(await serve.readSessionStatus(state, 'vendor-idle'), 'idle');
+    const transcript = fetchCalls(calls, '/api/session/vendor-1/message')[0]!;
+    const status = fetchCalls(calls, '/api/session/active')[0]!;
+    assert.equal(transcript.method, 'GET');
+    assert.match(transcript.headers?.Authorization ?? '', /^Basic /);
+    assert.equal(status.method, 'GET');
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
+test('an invalid child list is a store failure and a valid empty list has no busy children', async () => {
+  const s = setup();
+  try {
+    let childList: unknown = { data: {} };
+    const { fetchImpl } = fakeFetch(() => ({ ok: true, status: 200, body: childList }));
+    const serve = new OpencodeAdapter({
+      stateFile: s.stateFile, logDir: s.logDir, fetchImpl,
+    });
+    const state: ServeState = {
+      pid: process.pid, port: 45681, password: 'secret', startedAt: 'now',
+    };
+
+    await assert.rejects(serve.readBusyChildren(state, 'parent'), (err: unknown) =>
+      err instanceof ArtinareyError && err.code === 'STORE_OFFLINE');
+    childList = [];
+    assert.deepEqual(await serve.readBusyChildren(state, 'parent'), []);
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
+test('child busy state comes from the activity map, not a status field', async () => {
+  const s = setup();
+  try {
+    const { fetchImpl } = fakeFetch((call) => ({
+      ok: true,
+      status: 200,
+      body: call.url.includes('parentID=')
+        ? [{ id: 'child-1' }, { id: 'child-2' }, { id: 'child-3' }]
+        : { data: { 'child-1': { type: 'running' }, 'child-3': { type: 'retry' } } },
+    }));
+    const serve = new OpencodeAdapter({
+      stateFile: s.stateFile, logDir: s.logDir, fetchImpl,
+    });
+    const state: ServeState = {
+      pid: process.pid, port: 45682, password: 'secret', startedAt: 'now',
+    };
+
+    assert.deepEqual(await serve.readBusyChildren(state, 'parent'), ['child-1', 'child-3']);
+  } finally {
+    rmSync(s.root, { recursive: true, force: true });
+  }
+});
+
 function fetchCalls(calls: Call[], suffix: string): Call[] {
   return calls.filter((call) => call.url.endsWith(suffix));
 }

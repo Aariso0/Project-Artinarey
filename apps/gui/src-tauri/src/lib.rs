@@ -38,14 +38,20 @@ static DAEMON_SPAWN: Mutex<()> = Mutex::new(());
 static DAEMON_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 /// Every method the webview can reach. The daemon re-checks the `gui.` prefix
 /// and its own method table; native code is the only place that adds a method.
-const ALLOWED_GUI_METHODS: [&str; 28] = [
-    "gui.projects", "gui.personas", "gui.worktrees", "gui.mail",
+const ALLOWED_GUI_METHODS: [&str; 52] = [
+    "gui.projects", "gui.personas", "gui.worktrees", "gui.mail", "gui.mailBody",
     "gui.tasks", "gui.leases", "gui.sessions", "gui.preMerge", "gui.audit",
     "gui.approvals", "gui.approve", "gui.autoApprove", "gui.stopSession",
-    "gui.createPersona", "gui.createWorktree", "gui.adoptWorktree", "gui.setHomeWorktree", "gui.chat",
-    "gui.reconnectOpencode", "gui.storage", "gui.setStorage", "gui.movePreflight",
-    "gui.moveStart", "gui.moveStatus", "gui.moveUndo", "gui.moveDeleteOld",
-    "gui.openProject", "gui.cloneProject",
+    "gui.openProject", "gui.cloneProject", "gui.createWorktree", "gui.adoptWorktree",
+    "gui.removeWorktree", "gui.deleteWorktree", "gui.removeProject", "gui.deleteProject",
+    "gui.setHomeWorktree", "gui.createPersona", "gui.chat", "gui.chatThread",
+    "gui.chatNewSession", "gui.reconnectOpencode", "gui.storage", "gui.setStorage",
+    "gui.movePreflight", "gui.moveStart", "gui.moveStatus", "gui.moveUndo",
+    "gui.moveDeleteOld", "gui.agents", "gui.locks", "gui.masterLock", "gui.queue",
+    "gui.queueMove", "gui.queueJump", "gui.queueCancel", "gui.pendingWakes",
+    "gui.startPendingWake", "gui.renamePersona", "gui.editTodo", "gui.agentStop",
+    "gui.agentRestart", "gui.agentNewSession", "gui.mailRead", "gui.mailDelete",
+    "gui.mailEdit",
 ];
 
 /// The only error shape crossing the native boundary: `{ code, message }`.
@@ -539,6 +545,40 @@ mod sidecar_tests {
     fn persona_creation_is_allowed_on_the_gui_surface() {
         assert!(validate_gui_method("gui.createPersona").is_ok());
         assert!(validate_gui_method("gui.persona.arbitraryWrite").is_err());
+    }
+
+    fn frontend_gui_methods(source: &str) -> Vec<String> {
+        let mut methods = Vec::new();
+        let mut rest = source;
+        while let Some(pos) = rest.find("get") {
+            let boundary = pos == 0 || !rest.as_bytes()[pos - 1].is_ascii_alphanumeric();
+            let after = &rest[pos + 3..];
+            let call = if let Some(generic) = after.strip_prefix('<') {
+                generic.find('>').map(|end| &generic[end + 1..])
+            } else {
+                Some(after)
+            };
+            if boundary {
+                if let Some(tail) = call.and_then(|tail| tail.strip_prefix("('")) {
+                    if let Some(end) = tail.find('\'') {
+                        methods.push(format!("gui.{}", &tail[..end]));
+                    }
+                }
+            }
+            rest = after;
+        }
+        methods.sort();
+        methods.dedup();
+        methods
+    }
+
+    #[test]
+    fn every_frontend_gui_method_crosses_the_native_bridge() {
+        let methods = frontend_gui_methods(include_str!("../../src/api.ts"));
+        assert!(methods.len() >= 50, "frontend method scan found {}", methods.len());
+        for method in methods {
+            assert!(validate_gui_method(&method).is_ok(), "{method} is not allowed");
+        }
     }
 
     #[test]

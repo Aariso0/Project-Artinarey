@@ -51,7 +51,7 @@ function isControl(method: string): boolean {
 
 const SUPERVISOR_METHODS = new Set([
   'approvals', 'approval_status', 'approve', 'auto_approve', 'sessions', 'stop_session',
-  'evaluate_permission',
+  'cancel_launches', 'evaluate_permission', 'session_idle', 'idle_hook',
 ]);
 
 export function isSupervisorMethod(method: string): boolean {
@@ -161,6 +161,39 @@ export async function handleSupervisorRequest(
         const id = str(params.id);
         if (!id) throw new Error('stop_session needs an id');
         return { id: request.id, ok: true, result: { stopped: await supervisor.stopSession(id) } };
+      }
+      case 'cancel_launches': {
+        const projectId = str(params.projectId);
+        if (!projectId) throw new Error('cancel_launches needs a projectId');
+        const worktreeId = str(params.worktreeId);
+        supervisor.cancelLaunches(projectId, worktreeId);
+        return { id: request.id, ok: true, result: { cancelled: true } };
+      }
+      case 'session_idle': {
+        const projectId = str(params.projectId);
+        const worktreeId = str(params.worktreeId);
+        const sessionId = str(params.sessionId);
+        if (!projectId || !worktreeId || !sessionId) {
+          throw new Error('session_idle needs projectId, worktreeId and sessionId');
+        }
+        const rawBackground = params.background;
+        if (rawBackground !== undefined
+            && (!Array.isArray(rawBackground)
+              || rawBackground.some((value) => typeof value !== 'string'))) {
+          throw new Error('session_idle background must be an array of session ids');
+        }
+        const background = rawBackground === undefined ? [] : rawBackground as string[];
+        return {
+          id: request.id, ok: true,
+          result: {
+            released: await supervisor.sessionIdle(projectId, worktreeId, sessionId, background),
+          },
+        };
+      }
+      case 'idle_hook': {
+        const supported = params.supported === true;
+        supervisor.noteIdleHook(supported);
+        return { id: request.id, ok: true, result: { supported } };
       }
       case 'evaluate_permission': {
         const projectId = str(params.projectId);

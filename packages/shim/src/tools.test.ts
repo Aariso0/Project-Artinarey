@@ -9,7 +9,7 @@ test('the shim registers the M2 tools plus the M4 lease tools and M5 request_ses
   assert.deepEqual(TOOL_NAMES, [
     'check_in', 'claim_persona', 'inbox', 'read_mail',
     'send_mail', 'mark_done', 'report', 'worktrees',
-    'task_update', 'request_scope', 'assign_task', 'request_session', 'update_todo',
+    'task_update', 'request_scope', 'assign_task', 'request_session', 'todo', 'update_todo',
   ]);
 
   const server = createShimServer(noop);
@@ -18,6 +18,10 @@ test('the shim registers the M2 tools plus the M4 lease tools and M5 request_ses
   // defined only for tools that are actually registered with the server.
   const missing = TOOL_NAMES.filter((name) => server.toolInputSchemaJson(name) === undefined);
   assert.deepEqual(missing, [], 'every declared tool is registered');
+  const assignSchema = server.toolInputSchemaJson('assign_task') as {
+    properties?: Record<string, unknown>;
+  };
+  assert.ok(assignSchema.properties?.review, 'assign_task accepts a review task');
   assert.equal(server.toolInputSchemaJson('whoami'), undefined, 'no leftover probe tool');
 });
 

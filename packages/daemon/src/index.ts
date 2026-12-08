@@ -82,6 +82,7 @@ export async function startDaemon(paths: XdgPaths): Promise<{ socketPath: string
       spawnCap: loadConfig(join(paths.configDir, 'config.json')).spawnCap,
     });
     supervisor.adopt();
+    supervisor.startPolling();
     model = new ModelAdapterClient({ socketPath: join(paths.configDir, 'model-adapter.sock') });
     const ctx: RpcContext = { registry: opened, paths, supervisor, model };
     const operatorToken = loadOrCreateOperatorToken(paths);

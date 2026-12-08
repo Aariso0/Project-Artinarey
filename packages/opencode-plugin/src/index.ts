@@ -20,10 +20,21 @@ type Evaluation = {
   message?: string;
 };
 
+type IdleEvent = {
+  readonly sessionID: string;
+  readonly background: ReadonlyArray<{ readonly kind: string; readonly sessionID: string }>;
+};
+
 type PluginContext = {
   readonly location: { readonly directory: string };
   permission: {
     hook(name: 'evaluate', callback: (event: Evaluation) => void | Promise<void>): Promise<unknown>;
+  };
+  session?: {
+    hook(
+      name: 'experimental.idle',
+      callback: (event: IdleEvent) => void | Promise<void>,
+    ): Promise<unknown>;
   };
 };
 
@@ -144,6 +155,36 @@ export async function evaluateRiskyCall(
 }
 
 /**
+ * Report an idle session tree to the daemon. The hook is experimental: a build
+ * without it leaves the daemon on its status-poll fallback. A session with
+ * background shells or subagents is not idle, so the worktree stays locked.
+ */
+export async function reportIdle(
+  event: IdleEvent,
+  marker: MarkerInfo,
+  deps: { call: DaemonCall },
+): Promise<void> {
+  const result = await deps.call('session_idle', {
+    projectId: marker.projectId,
+    worktreeId: marker.worktreeId,
+    sessionId: event.sessionID,
+    background: event.background.map((entry) => entry.sessionID),
+  });
+  if (!result.ok) {
+    // The daemon keeps the lock until the next poll; never fail the execution.
+    return;
+  }
+}
+
+/** Tell the daemon once whether the installed build has the idle hook. */
+export async function reportIdleHook(
+  supported: boolean,
+  deps: { call: DaemonCall },
+): Promise<void> {
+  await deps.call('idle_hook', { supported });
+}
+
+/**
  * Checkpoint 1 of plan.md §8: deny edits to files outside the active worktree
  * lease, and (M5) gate risky shell calls through the daemon's approval flow.
  * Hooks run only for allow/ask; an explicit configured deny is already final.
@@ -175,6 +216,34 @@ export default {
         call: (method, params) => callDaemon(paths, method, params),
       });
     });
+
+    const markerFound = findMarker(ctx.location.directory);
+    if (!markerFound || markerFound.dir !== ctx.location.directory) return;
+    const marker: MarkerInfo = {
+      projectId: markerFound.marker.project_id,
+      worktreeId: markerFound.marker.worktree_id,
+    };
+    if (!ctx.session?.hook) {
+      await reportIdleHook(false, {
+        call: (method, params) => callDaemon(resolveXdgPaths(), method, params),
+      });
+      return;
+    }
+    try {
+      await ctx.session.hook('experimental.idle', async (event) => {
+        const paths = resolveXdgPaths();
+        await reportIdle(event, marker, {
+          call: (method, params) => callDaemon(paths, method, params),
+        });
+      });
+      await reportIdleHook(true, {
+        call: (method, params) => callDaemon(resolveXdgPaths(), method, params),
+      });
+    } catch {
+      await reportIdleHook(false, {
+        call: (method, params) => callDaemon(resolveXdgPaths(), method, params),
+      });
+    }
   },
 };
 

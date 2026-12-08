@@ -15,6 +15,7 @@ export type Task = {
   status: TaskStatus;
   worktreeId: string | null;
   branch: string | null;
+  review?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -253,7 +254,7 @@ export function assertScopeAvailable(
   worktreeId?: string,
 ): void {
   for (const other of activeTasks(storeDir)) {
-    if (other.id === excludeTaskId) continue;
+    if (other.id === excludeTaskId || other.review) continue;
     // A worktree-bound claim only competes with work in that worktree. Shared
     // files below remain global, regardless of which worktree claimed them.
     if (worktreeId !== undefined && other.worktreeId !== worktreeId) continue;

@@ -38,6 +38,7 @@ test('merge keeps unrelated config and replaces only Artinarey allow rules', () 
     assert.ok(actions.includes(`artinarey_${tool}`), `missing allow rule for ${tool}`);
   }
   assert.ok(OPENCODE_TOOLS.includes('update_todo'), 'the live note tool needs an allow rule');
+  assert.ok(OPENCODE_TOOLS.includes('todo'), 'reading the live note needs an allow rule');
 
   const again = mergeOpencodeConfig(merged, ['/node', '/shim.mjs']);
   assert.deepEqual(again, merged, 'merge must be idempotent');
