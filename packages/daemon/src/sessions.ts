@@ -1746,7 +1746,7 @@ export class SessionSupervisor {
         }
         this.worktreeLocks.set(worktreeId, lock);
         if (this.stoppingSessions.has(session.id)) {
-          throw new ArtinareyError('SESSION_STOPPING', 'the session is stopping');
+          throw new Error('the session is stopping');
         }
         const delivery = this.adapter.sendPrompt(state, vendorSessionId, prompt);
         dispatched = true;
