@@ -712,6 +712,7 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     const body = str(params.body);
     const scopeInput = Array.isArray(params.scope)
       ? params.scope.filter((v): v is string => typeof v === 'string') : [];
+    const review = params.review === true;
     if (!assignee || !title || !body || scopeInput.length === 0) {
       return toolFail(id, 'INVALID_INPUT', 'assign_task needs persona_id, title, scope[] and body');
     }
@@ -750,11 +751,13 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
         return toolFail(id, 'INVALID_INPUT', 'scope must match the committed task');
       }
     } else {
-      try {
-        assertScopeAvailable(identity.storeDir, scope);
-      } catch (err) {
-        const e = err as { code?: ArtinareyErrorCode; message?: string };
-        return toolFail(id, e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
+      if (!review) {
+        try {
+          assertScopeAvailable(identity.storeDir, scope);
+        } catch (err) {
+          const e = err as { code?: ArtinareyErrorCode; message?: string };
+          return toolFail(id, e.code ?? 'LEASE_OVERLAP', e.message ?? 'scope overlaps a lease');
+        }
       }
       taskId = newId();
       const worktree = ctx.registry.worktrees.list(identity.projectId)
@@ -762,9 +765,10 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       createTask(identity.storeDir, {
         id: taskId, projectId: identity.projectId, title, scope, assignee: persona.role,
         status: 'in_progress', worktreeId: worktree?.id ?? null,
-        branch: worktree?.branch ?? null, createdAt: new Date().toISOString(),
+        branch: worktree?.branch ?? null, review: review || undefined,
+        createdAt: new Date().toISOString(),
       });
-      claimShared(identity.storeDir, taskId, scope);
+      if (!review) claimShared(identity.storeDir, taskId, scope);
     }
     let taskMailId = taskMailFor(identity.storeDir, taskId!);
     if (!taskMailId) {
@@ -878,7 +882,7 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     if (task.assignee !== identity.role) {
       return toolFail(id, 'FORBIDDEN_ROLE', 'only the assignee may update a task');
     }
-    if (task.status === 'done' && status !== 'done') {
+    if (task.status === 'done' && status !== 'done' && !task.review) {
       // Done released the lease; reactivation must win it back before status changes.
       try {
         assertScopeAvailable(identity.storeDir, task.scope, taskId);

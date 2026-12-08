@@ -97,12 +97,13 @@ export function createShimServer(invoke: ToolInvoker): McpServer {
   }, async () => toMcp(await invoke('worktrees', {})));
 
   server.registerTool('assign_task', {
-    description: 'Senior dev only: create a task with a scope and mail the assignee.',
+    description: 'Senior dev only: create a task with a scope and mail the assignee. Pass review: true to let the assignee review a scope without claiming a write lease.',
     inputSchema: z.object({
       persona_id: z.string().min(1),
       title: z.string().min(1),
       scope: z.array(z.string().min(1)).min(1),
       body: z.string().min(1),
+      review: z.boolean().optional(),
     }),
   }, async (params) => toMcp(await invoke('assign_task', params)));
 

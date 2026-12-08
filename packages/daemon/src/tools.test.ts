@@ -1351,18 +1351,34 @@ test('assign_task rejects overlapping scopes and creates disjoint tasks', async 
   const s = setup();
   const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev', 'Dev');
   const lead = createPersona(s.registry, s.project.storeDir, s.project.id, 'senior-dev', 'Lead');
+  const tester = createPersona(s.registry, s.project.storeDir, s.project.id, 'tester', 'Tester');
   const cleanup = track(t, s);
   const started = await serve(s);
   cleanup.server = started.server;
   const client = await openClient(started.socketPath);
-  cleanup.clients.push(client);
+  const testerClient = await openClient(started.socketPath);
+  cleanup.clients.push(client, testerClient);
   await attach(client, s.worktrees[0]!);
   await claim(client, lead);
+  await attach(testerClient, s.worktrees[1]!);
+  await claim(testerClient, tester);
 
   const first = await client.call('assign_task', {
     persona_id: dev, title: 'one', scope: ['src/a.ts'], body: 'do it',
   });
   assert.equal(first.ok, true, JSON.stringify(first));
+  const review = await client.call('assign_task', {
+    persona_id: tester, title: 'review one', scope: ['src/a.ts'], body: 'review it', review: true,
+  });
+  assert.equal(review.ok, true, JSON.stringify(review));
+  const reviewTask = readTasks(s.project.storeDir).find((task) => task.assignee === 'tester')!;
+  assert.equal(reviewTask.review, true);
+  assert.equal((await testerClient.call('task_update', {
+    task_id: reviewTask.id, status: 'done',
+  })).ok, true);
+  assert.equal((await testerClient.call('task_update', {
+    task_id: reviewTask.id, status: 'in_progress',
+  })).ok, true, 'a review task does not win a write lease');
   const overlap = await client.call('assign_task', {
     persona_id: dev, title: 'two', scope: ['src'], body: 'do it',
   });
@@ -1372,7 +1388,7 @@ test('assign_task rejects overlapping scopes and creates disjoint tasks', async 
     persona_id: dev, title: 'three', scope: ['docs/x.md'], body: 'do it',
   });
   assert.equal(disjoint.ok, true, JSON.stringify(disjoint));
-  assert.equal(readTasks(s.project.storeDir).length, 2);
+  assert.equal(readTasks(s.project.storeDir).length, 3);
 });
 
 test('only the senior dev may assign; only the assignee may update or request scope', async (t) => {

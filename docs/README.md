@@ -37,3 +37,5 @@
 - [0029-follow-up-ownership-after-uncertain-delivery.md](decisions/0029-follow-up-ownership-after-uncertain-delivery.md)
 - [0030-removal-refuses-live-sessions.md](decisions/0030-removal-refuses-live-sessions.md)
 - [0031-removal-holds-start-guard.md](decisions/0031-removal-holds-start-guard.md)
+- [0032-agents-snapshot-error-isolated.md](decisions/0032-agents-snapshot-error-isolated.md)
+- [0033-review-tasks-without-write-leases.md](decisions/0033-review-tasks-without-write-leases.md)
