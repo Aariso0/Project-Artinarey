@@ -45,16 +45,16 @@ const snapshots: Snapshots = {
     id: 'mail-1', thread: 'thread-1', from: 'senior-dev', fromId: 'agent-0',
     to: ['dev0', 'dev1'], toIds: ['agent-1', 'agent-2'],
     cc: ['senior-dev'], ccIds: ['agent-0'], subject: 'Subject: seeded route', kind: 'note',
-    createdAt: '2026-11-24T10:00:00.000Z', read: false,
+    createdAt: '2026-11-24T10:00:00.000Z', pending: [], read: false,
   }],
   myMail: [{
     id: 'mail-user-1', thread: 'thread-2', from: 'Senior Dev', fromId: 'agent-0',
     to: ['user'], toIds: ['user'], cc: [], ccIds: [], subject: 'Report: gate shipped',
-    kind: 'status', createdAt: '2026-11-26T08:00:00.000Z', read: false,
+    kind: 'status', createdAt: '2026-11-26T08:00:00.000Z', pending: [], read: false,
   }, {
     id: 'mail-user-2', thread: 'thread-2', from: 'Tester', fromId: 'agent-3',
     to: ['user'], toIds: ['user'], cc: [], ccIds: [], subject: 'Report: loop clean',
-    kind: 'status', createdAt: '2026-11-25T08:00:00.000Z', read: true,
+    kind: 'status', createdAt: '2026-11-25T08:00:00.000Z', pending: [], read: true,
   }],
   tasks: [{
     id: 'task-1', title: 'Ship the gate', status: 'active', assignee: 'dev0',

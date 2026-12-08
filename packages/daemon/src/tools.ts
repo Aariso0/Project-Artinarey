@@ -10,10 +10,12 @@ import {
   claimShared,
   createTask,
   DEFAULT_PERSONA,
+  deliveredRecipients,
   fail,
   newId,
   normalizePath,
   ok,
+  pendingRecipients,
   queryMail,
   readPersona,
   readTasks,
@@ -22,6 +24,7 @@ import {
   releasePersona,
   releaseWorktreeForce,
   resolveIdentity,
+  resolvePendingMail,
   rollbackFailedClaim,
   roster,
   sendMail,
@@ -473,6 +476,15 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       });
     }
     ctx.claimedBindings = bindings;
+    const created = ctx.registry.personas.list(identity.projectId)
+      .find((persona) => !peopleBefore.has(persona.id));
+    if (created && resolvePendingMail(result.identity.storeDir, created).length > 0) {
+      try {
+        buildIndex(indexFile(ctx, identity.projectId), result.identity.storeDir);
+      } catch (err) {
+        console.error(`claim mail index rebuild failed: ${(err as Error).message}`);
+      }
+    }
     const who = readPersona(result.identity.storeDir, result.personaId);
     return toolOk(
       id,
@@ -555,13 +567,27 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
       const e = err as { code?: ArtinareyErrorCode; message?: string };
       return toolFail(id, e.code ?? 'MAIL_REJECTED', e.message ?? 'mail rejected');
     }
+    const pending = [
+      ...pendingRecipients(record.to, record.to_ids),
+      ...pendingRecipients(record.cc, record.cc_ids),
+    ];
+    const delivered = [
+      ...deliveredRecipients(record.to, record.to_ids),
+      ...deliveredRecipients(record.cc, record.cc_ids),
+    ];
+    const sentText = pending.length === 0
+      ? `Sent ${record.id} to ${to.join(', ')}.`
+      : delivered.length === 0
+        ? `Queued ${record.id} for ${pending.join(', ')}: awaiting user creation.`
+        : `Sent ${record.id} to ${delivered.join(', ')}; queued for ${pending.join(', ')}: `
+          + 'awaiting user creation.';
     try {
       buildIndex(indexFile(ctx, identity.projectId), identity.storeDir);
     } catch (err) {
       // The mail is already committed: report its id and ask for a reindex, never a resend.
       let count = 0;
       try { count = unread(ctx, identity); } catch { /* the index is unavailable */ }
-      return toolOk(id, ok(`Sent ${record.id} to ${to.join(', ')}.\nIndex update failed: ${(err as Error).message}`,
+      return toolOk(id, ok(`${sentText}\nIndex update failed: ${(err as Error).message}`,
         count, 'run artinarey reindex'));
     }
     try {
@@ -572,7 +598,7 @@ export async function dispatchTool(request: RpcRequest, ctx: RpcContext): Promis
     }
     return toolOk(
       id,
-      ok(`Sent ${record.id} to ${to.join(', ')}.`, unread(ctx, identity), 'inbox'),
+      ok(sentText, unread(ctx, identity), 'inbox'),
     );
   }
 

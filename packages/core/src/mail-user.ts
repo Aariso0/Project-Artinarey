@@ -1,7 +1,9 @@
 import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { ArtinareyError } from './errors.ts';
-import { serializeMail, type MailKind, type MailRecord } from './mail.ts';
+import {
+  PENDING_RECIPIENT_ID, serializeMail, type MailKind, type MailRecord,
+} from './mail.ts';
 import { parseMailFrontmatter } from './index-builder.ts';
 import { appendJournal, atomicWrite } from './store.ts';
 
@@ -29,6 +31,52 @@ export function findMailFile(storeDir: string, id: string): string | undefined {
   return readdirSync(root, { recursive: true })
     .map((entry) => join(root, String(entry)))
     .find((file) => basename(file) === target);
+}
+
+function listMailFiles(storeDir: string): string[] {
+  const root = mailRoot(storeDir);
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true })
+    .filter((entry) => String(entry).endsWith('.md'))
+    .map((entry) => join(root, String(entry)));
+}
+
+function alignIds(names: string[], ids: string[], roles: string[]): string[] | undefined {
+  if (names.length === ids.length) return ids;
+  if (roles.length !== names.length) return undefined;
+  const aligned: string[] = [];
+  let cursor = 0;
+  for (const role of roles) {
+    aligned.push(role ? (ids[cursor++] ?? PENDING_RECIPIENT_ID) : PENDING_RECIPIENT_ID);
+  }
+  return cursor === ids.length ? aligned : undefined;
+}
+
+export function resolvePendingMail(
+  storeDir: string,
+  persona: { id: string; name: string; role: string },
+): string[] {
+  const resolved: string[] = [];
+  const matches = (value: string): boolean => value.toLowerCase() === persona.name.toLowerCase()
+    || value === persona.role;
+  for (const file of listMailFiles(storeDir)) {
+    const record = readMailRecord(file);
+    if (!record) continue;
+    const toIds = alignIds(record.to, record.to_ids, record.to_roles);
+    const ccIds = alignIds(record.cc, record.cc_ids, record.cc_roles);
+    if (!toIds || !ccIds) continue;
+    const nextTo = toIds.map((id, index) => id === PENDING_RECIPIENT_ID && matches(record.to[index]!)
+      ? persona.id : id);
+    const nextCc = ccIds.map((id, index) => id === PENDING_RECIPIENT_ID && matches(record.cc[index]!)
+      ? persona.id : id);
+    if (nextTo.every((id, index) => id === toIds[index])
+        && nextCc.every((id, index) => id === ccIds[index])) {
+      continue;
+    }
+    atomicWrite(file, serializeMail({ ...record, to_ids: nextTo, cc_ids: nextCc }), 0o444);
+    resolved.push(record.id);
+  }
+  return resolved;
 }
 
 function listOf(value: string | string[] | undefined): string[] {

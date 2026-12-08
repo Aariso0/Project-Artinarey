@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { IndexedMail } from '@artinarey/core';
+import { PENDING_RECIPIENT_ID, type IndexedMail } from '@artinarey/core';
 import { addressedTo, sentBy } from './mail-state.ts';
 
 const a = { id: 'p-a', name: 'developer', role: 'dev' };
@@ -31,6 +31,16 @@ test('addressedTo uses ids for modern mail and does not match by role/name colli
   const record = mail({ to: [a.name], toIds: [a.id] });
   assert.equal(addressedTo(record, a), true);
   assert.equal(addressedTo(record, b), false);
+});
+
+test('a mixed message delivers to its known id without matching the pending slot by name', () => {
+  const record = mail({ to: [a.name, 'ghost'], toIds: [a.id, PENDING_RECIPIENT_ID] });
+  assert.equal(addressedTo(record, a), true);
+  assert.equal(addressedTo(record, b), false, 'a role collision must not claim an id slot');
+  assert.equal(addressedTo(record, { id: 'p-ghost', name: 'ghost', role: 'tester' }), false,
+    'a pending slot waits for a confirmed persona');
+  assert.equal(addressedTo({ ...record, toIds: [a.id, 'p-ghost'] },
+    { id: 'p-ghost', name: 'ghost', role: 'tester' }), true);
 });
 
 test('sentBy uses fromId for modern mail', () => {

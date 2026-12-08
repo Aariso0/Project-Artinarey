@@ -49,7 +49,13 @@ export function addressedTo(
   mail: Pick<IndexedMail, 'to' | 'toIds' | 'cc' | 'ccIds'>,
   persona: PersonaRef,
 ): boolean {
-  const ids = [...mail.toIds, ...mail.ccIds].filter(Boolean);
+  const toIds = mail.toIds ?? [];
+  const ccIds = mail.ccIds ?? [];
+  if (toIds.length === mail.to.length && ccIds.length === mail.cc.length) {
+    if (!persona.id) return false;
+    return toIds.includes(persona.id) || ccIds.includes(persona.id);
+  }
+  const ids = [...toIds, ...ccIds].filter(Boolean);
   if (ids.length > 0) return persona.id ? ids.includes(persona.id) : false;
   const keys = new Set(personaKeys(persona));
   return [...mail.to, ...mail.cc].some((value) => keys.has(value));

@@ -10,8 +10,9 @@ import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
   buildIndex, createPersona, createTask, findMarker, listGitWorktrees, newId, openRegistry,
-  queryMail, readPersona, readTasks, readTodo, rehomePersona, releaseShared, resolveXdgPaths,
-  serializeMail, updateTask, validateMail, withProjectLock, writeMarker, writeTodo, type Registry,
+  PENDING_RECIPIENT_ID, queryMail, readPersona, readTasks, readTodo, rehomePersona, releaseShared,
+  resolveXdgPaths, serializeMail, updateTask, validateMail, withProjectLock, writeMarker, writeTodo,
+  type Registry,
 } from '@artinarey/core';
 import { createRpcServer, type RpcResponse, type RpcServer } from './server.ts';
 import {
@@ -330,6 +331,35 @@ test('attach, claim and send_mail work over RPC; disconnect releases the binding
   assert.ok(s.registry.bindings.forWorktree(s.ids[0]!), 'binding exists while connected');
   client.close();
   await waitUntil(() => s.registry.bindings.forWorktree(s.ids[0]!) === undefined);
+});
+
+test('send_mail reports an unknown recipient as queued, not sent', async (t) => {
+  const s = setup();
+  const dev = createPersona(s.registry, s.project.storeDir, s.project.id, 'dev-a', 'Dev A');
+  createPersona(s.registry, s.project.storeDir, s.project.id, 'senior-dev', 'Lead');
+  const cleanup = track(t, s);
+  const started = await serve(s);
+  cleanup.server = started.server;
+  const client = await openClient(started.socketPath);
+  cleanup.clients.push(client);
+  await attach(client, s.worktrees[0]!);
+  await claim(client, dev);
+
+  const sent = await client.call('send_mail', {
+    to: ['ghost'], subject: 'unknown', kind: 'task', action: 'wait', body: 'Who are you?',
+  });
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  const text = (sent.result as { text: string }).text;
+  assert.match(text, /Queued \S+ for ghost: awaiting user creation/);
+  assert.doesNotMatch(text, /^Sent /);
+
+  const mixed = await client.call('send_mail', {
+    to: ['senior-dev', 'ghost'], subject: 'mixed', kind: 'task',
+    action: 'wait', body: 'Known and unknown.',
+  });
+  assert.equal(mixed.ok, true, JSON.stringify(mixed));
+  const mixedText = (mixed.ok ? mixed.result as { text: string } : { text: '' }).text;
+  assert.match(mixedText, /Sent \S+ to Lead; queued for ghost: awaiting user creation/);
 });
 
 test('inbox shows full ids; cc recipients see and read copied mail', async (t) => {
@@ -1205,7 +1235,7 @@ test('mark_done completes when the original sender is unknown and validation sta
   assert.equal(checked.ok, true, 'an unknown recipient is accepted as pending user creation');
   if (checked.ok) {
     assert.deepEqual(checked.value.to, ['ghost']);
-    assert.deepEqual(checked.value.to_ids, []);
+    assert.deepEqual(checked.value.to_ids, [PENDING_RECIPIENT_ID]);
   }
 });
 

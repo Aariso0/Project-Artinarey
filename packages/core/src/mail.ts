@@ -68,6 +68,18 @@ const SENIOR_DEV = 'senior-dev';
 const USER = 'user';
 const WILDCARDS = new Set(['*', 'all', '@all', 'everyone', '@everyone']);
 
+export const PENDING_RECIPIENT_ID = '-';
+
+export function pendingRecipients(names: string[], ids: string[]): string[] {
+  if (names.length !== ids.length) return [];
+  return names.filter((_, index) => ids[index] === PENDING_RECIPIENT_ID);
+}
+
+export function deliveredRecipients(names: string[], ids: string[]): string[] {
+  if (names.length !== ids.length) return [...names];
+  return names.filter((_, index) => ids[index] !== PENDING_RECIPIENT_ID);
+}
+
 function reject(reason: string): ValidationResult {
   return { ok: false, reason };
 }
@@ -138,10 +150,10 @@ export function validateMail(input: MailInput, ctx: MailContext): ValidationResu
       from: sender.name,
       from_id: sender.id,
       to: to.map((recipient) => recipient.name),
-      to_ids: to.filter((recipient) => recipient.known).map((recipient) => recipient.id),
+      to_ids: to.map((recipient) => recipient.known ? recipient.id : PENDING_RECIPIENT_ID),
       to_roles: to.map((recipient) => recipient.role),
       cc: cc.map((recipient) => recipient.name),
-      cc_ids: cc.filter((recipient) => recipient.known).map((recipient) => recipient.id),
+      cc_ids: cc.map((recipient) => recipient.known ? recipient.id : PENDING_RECIPIENT_ID),
       cc_roles: cc.map((recipient) => recipient.role),
       subject: input.subject,
       kind: input.kind,

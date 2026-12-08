@@ -4,8 +4,8 @@ import {
   ArtinareyError, branchChangedFiles, buildIndex, changedFiles, chatAwaitingApprovalText,
   CHAT_SENT_TEXT, chatStartedText,
   createPersona, deleteMail, editMail, getAutoApprove, getMasterLock, listGitWorktrees,
-  loadConfig, newId, queryMail, readApprovals, readMail, readPersona, readSessions, readTasks,
-  readTodo,
+  loadConfig, newId, pendingRecipients, queryMail, readApprovals, readMail, readPersona,
+  readSessions, readTasks, readTodo, resolvePendingMail,
   rehomePersona, resolveRepo, saveConfig, sessionLogFile, setAutoApprove, setMailRead,
   writePersona, writeTodo,
   adoptWorktree as coreAdoptWorktree, createWorktree as coreCreateWorktree, planWorktree,
@@ -65,6 +65,7 @@ export type GuiMail = {
   subject: string;
   kind: string;
   createdAt: string;
+  pending: string[];
   /** Read state for the persona the mail list is filtered by. */
   read: boolean;
 };
@@ -607,6 +608,10 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
             subject: entry.subject,
             kind: entry.kind,
             createdAt: entry.createdAt,
+            pending: [
+              ...pendingRecipients(entry.to, entry.toIds),
+              ...pendingRecipients(entry.cc, entry.ccIds),
+            ],
             read: seen.has(entry.id),
           }));
         return ok(request.id, rows);
@@ -838,6 +843,14 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         validateNewPersonaRole(ctx.registry, project.id, role ?? '');
         const name = str(params.name)?.trim();
         const id = createPersona(ctx.registry, project.storeDir, project.id, role!, name);
+        const persona = ctx.registry.personas.get(id);
+        if (persona && resolvePendingMail(project.storeDir, persona).length > 0) {
+          try {
+            buildIndex(join(ctx.paths.cacheRoot, project.id, 'index.sqlite'), project.storeDir);
+          } catch (err) {
+            console.error(`persona mail index rebuild failed: ${(err as Error).message}`);
+          }
+        }
         return ok(request.id, { id });
       }
       case 'gui.renamePersona': {

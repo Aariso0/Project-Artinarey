@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { ArtinareyError } from './errors.ts';
 import { isUlid, newId } from './ids.ts';
 import {
+  PENDING_RECIPIENT_ID,
+  pendingRecipients,
   sendMail,
   serializeMail,
   validateMail,
@@ -70,11 +72,20 @@ test('validateMail accepts unknown recipients as pending user creation', () => {
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.deepEqual(result.value.to, ['ghost']);
-  assert.deepEqual(result.value.to_ids, []);
+  assert.deepEqual(result.value.to_ids, [PENDING_RECIPIENT_ID]);
   assert.match(rejectionReason({ ...base, to: [] }), /broadcast|recipient/i);
   for (const to of [['*'], ['all'], ['@all']]) {
     assert.match(rejectionReason({ ...base, to }), /broadcast|wildcard/i);
   }
+});
+
+test('a mixed recipient list keeps known ids and a pending slot for each unknown name', () => {
+  const result = validateMail({ ...base, to: ['Lead', 'ghost'] }, ctx);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.value.to, ['Lead', 'ghost']);
+  assert.deepEqual(result.value.to_ids, ['p-senior', PENDING_RECIPIENT_ID]);
+  assert.deepEqual(pendingRecipients(result.value.to, result.value.to_ids), ['ghost']);
 });
 
 test('validateMail applies the settled worktree and senior-dev rules', () => {

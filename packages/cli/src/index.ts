@@ -8,7 +8,7 @@ import {
   createPersona, createWorktree, deleteProject, findMarker,
   listGitWorktrees, loadConfig, openRegistry, planWorktree, readPersona, readTasks, writePersona,
   reconcileWorktrees, rehomePersona, releasePersona, removeWorktree, resolveIdentity, resolveRepo,
-  resolveXdgPaths, roster, rollbackFailedClaim, saveConfig, uncoveredFiles,
+  resolvePendingMail, resolveXdgPaths, roster, rollbackFailedClaim, saveConfig, uncoveredFiles,
   unregisterProject, unregisterWorktree,
   ArtinareyError, cloneProjectInto, connectOpencodeAt, InvalidOpencodeConfigError,
   opencodeGlobalConfigPath, registerProjectAt,
@@ -536,6 +536,15 @@ export async function main(
           const name = args[2]?.trim();
           validateNewPersonaRole(registry, project.id, role);
           const id = createPersona(registry, project.storeDir, project.id, role, name);
+          const persona = registry.personas.get(id);
+          if (persona && resolvePendingMail(project.storeDir, persona).length > 0) {
+            const paths = resolveXdgPaths(env);
+            try {
+              buildIndex(join(paths.cacheRoot, project.id, 'index.sqlite'), project.storeDir);
+            } catch (err) {
+              console.error(`mail index rebuild failed: ${(err as Error).message}`);
+            }
+          }
           console.log(`created ${id} (${role})`);
           return 0;
         }

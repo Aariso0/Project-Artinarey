@@ -39,3 +39,4 @@
 - [0031-removal-holds-start-guard.md](decisions/0031-removal-holds-start-guard.md)
 - [0032-agents-snapshot-error-isolated.md](decisions/0032-agents-snapshot-error-isolated.md)
 - [0033-review-tasks-without-write-leases.md](decisions/0033-review-tasks-without-write-leases.md)
+- [0034-pending-mail-recipients.md](decisions/0034-pending-mail-recipients.md)

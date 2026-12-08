@@ -402,6 +402,9 @@ export function MailView({
                     />
                     <span className="mail-subject">{item.subject}</span>
                   </label>
+                  {item.pending.length > 0 && (
+                    <Chip tone="warning">{`awaiting ${item.pending.join(', ')}`}</Chip>
+                  )}
                   <Chip tone={item.read ? 'neutral' : 'warning'}>{item.read ? 'read' : 'unread'}</Chip>
                 </div>
                 <p className="mail-meta">

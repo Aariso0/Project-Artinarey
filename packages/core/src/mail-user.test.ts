@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newId } from './ids.ts';
-import { deleteMail, editMail, findMailFile, readMail, setMailRead } from './mail-user.ts';
-import { sendMail, type MailContext } from './mail.ts';
+import {
+  deleteMail, editMail, findMailFile, readMail, resolvePendingMail, setMailRead,
+} from './mail-user.ts';
+import { pendingRecipients, sendMail, type MailContext } from './mail.ts';
 
 const sender = { id: 'p-dev', name: 'developer A', role: 'developer', homeWorktreeId: 'wt-1' };
 const recipient = { id: 'p-test', name: 'tester A', role: 'tester', homeWorktreeId: 'wt-1' };
@@ -68,6 +70,23 @@ test('read state moves in both directions', async () => {
   const audit = readFileSync(join(storeDir, 'events', 'audit.jsonl'), 'utf8');
   assert.match(audit, /"type":"mail_read"/);
   assert.match(audit, /"type":"mail_unread"/);
+});
+
+test('creating a persona resolves a pending address to its id', async () => {
+  const storeDir = store();
+  const record = await sendMail(storeDir, {
+    from: 'developer A', to: ['ghost', 'tester A'], subject: 'Review the gate',
+    kind: 'task', action: 'review', body: 'The first body.',
+  }, context());
+  assert.deepEqual(pendingRecipients(record.to, record.to_ids), ['ghost']);
+
+  const resolved = resolvePendingMail(storeDir, { id: 'p-new', name: 'ghost', role: 'tester' });
+  assert.deepEqual(resolved, [record.id]);
+  const updated = readMail(storeDir, record.id);
+  assert.deepEqual(updated.to, ['ghost', 'tester A']);
+  assert.deepEqual(updated.to_ids, ['p-new', recipient.id]);
+  assert.deepEqual(pendingRecipients(updated.to, updated.to_ids), []);
+  assert.deepEqual(resolvePendingMail(storeDir, { id: 'p-new', name: 'ghost', role: 'tester' }), []);
 });
 
 test('an unknown mail is a typed error', () => {

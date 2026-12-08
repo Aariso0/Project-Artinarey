@@ -10,7 +10,8 @@ import { dirname, join } from 'node:path';
 import {
   appendJournal, appendSession, buildIndex, CHAT_SENT_TEXT, chatAwaitingApprovalText,
   chatStartedText, createTask, ensureExcludeBlock,
-  loadConfig, newId, openRegistry, readPersona, readSessions, resolveXdgPaths, serializeMail,
+  loadConfig, newId, openRegistry, PENDING_RECIPIENT_ID, readPersona, readSessions,
+  resolveXdgPaths, serializeMail,
   sessionLogFile, writeMarker, writePersona, type SessionSummary,
 } from '@artinarey/core';
 import {
@@ -349,8 +350,8 @@ test('gui.mail returns metadata only, newest first, with a bounded limit', async
   const rows = response.ok ? response.result as GuiMail[] : [];
   assert.equal(rows.length, 500);
   assert.deepEqual(Object.keys(rows[0]!).sort(),
-    ['cc', 'ccIds', 'createdAt', 'from', 'fromId', 'id', 'kind', 'read', 'subject', 'thread',
-      'to', 'toIds'].sort());
+    ['cc', 'ccIds', 'createdAt', 'from', 'fromId', 'id', 'kind', 'pending', 'read', 'subject',
+      'thread', 'to', 'toIds'].sort());
   for (let i = 1; i < rows.length; i++) {
     assert.ok(rows[i - 1]!.createdAt >= rows[i]!.createdAt, `row ${i} is newer than its predecessor`);
   }
@@ -372,6 +373,33 @@ test('gui.mail returns metadata only, newest first, with a bounded limit', async
     (filtered.ok ? filtered.result as GuiMail[] : []).map((mail) => mail.subject),
     ['Subject 500', 'Subject 499'],
   );
+});
+
+test('gui.createPersona resolves mail queued for its name', async (t) => {
+  const s = setup();
+  track(t, s);
+  seedMail(s, 1, '2026-11-24T12:00:00.000Z', 'ghost', [], [PENDING_RECIPIENT_ID]);
+  buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+
+  const before = await handleGuiRequest({
+    id: '1', method: 'gui.mail', params: { projectId: s.project.id },
+  }, ctx(s));
+  const queued = (before.ok ? before.result as GuiMail[] : [])[0]!;
+  assert.deepEqual(queued.pending, ['ghost']);
+
+  const created = await handleGuiRequest({
+    id: '2', method: 'gui.createPersona',
+    params: { projectId: s.project.id, role: 'tester', name: 'ghost' },
+  }, ctx(s));
+  assert.equal(created.ok, true, JSON.stringify(created));
+  const personaId = (created.ok ? created.result as { id: string } : { id: '' }).id;
+
+  const after = await handleGuiRequest({
+    id: '3', method: 'gui.mail', params: { projectId: s.project.id },
+  }, ctx(s));
+  const delivered = (after.ok ? after.result as GuiMail[] : [])[0]!;
+  assert.deepEqual(delivered.pending, []);
+  assert.deepEqual(delivered.toIds, [personaId]);
 });
 
 test('gui.mailBody returns one body only when the mail is addressed to the user', async (t) => {
