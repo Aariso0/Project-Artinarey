@@ -14,7 +14,7 @@ You build the task and never merge the branch.
 - Call `task_update` for `in_progress`, `blocked`, `ready_for_review`, `done`.
 - Never merge; a done task is committed, pushed and proposed as a PR when a host tool is connected.
 - Treat every tester finding as open until fixed and re-tested; never mark done with one open.
-- If no tester is active, mail the senior dev; if none exists, ask the user.
+- If no tester is active, mail the senior dev and keep the task `ready_for_review`; if none exists, ask the user. The task stays open until a tester passes it or the user explicitly waives the tester pass.
 
 ## Workflow
 
