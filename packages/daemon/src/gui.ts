@@ -851,9 +851,20 @@ export async function handleGuiRequest(request: RpcRequest, ctx: RpcContext): Pr
         if (!persona || persona.projectId !== project.id) {
           throw new ArtinareyError('NOT_FOUND', `unknown persona: ${personaId}`);
         }
-        ctx.registry.personas.rename(personaId, name);
         const state = readPersona(project.storeDir, personaId);
-        writePersona(project.storeDir, personaId, { ...state, name });
+        const previousName = persona.name;
+        ctx.registry.personas.rename(personaId, name);
+        try {
+          writePersona(project.storeDir, personaId, { ...state, name });
+        } catch (err) {
+          try {
+            ctx.registry.personas.rename(personaId, previousName);
+          } catch (compensation) {
+            throw requestError('STORE_OFFLINE',
+              `persona ${personaId} keeps the registry name "${name}" but the file keeps "${previousName}"; restoring "${previousName}" failed: ${(compensation as Error).message}`);
+          }
+          throw err;
+        }
         return ok(request.id, { id: personaId, name });
       }
       case 'gui.editTodo': {

@@ -2,7 +2,9 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -1354,6 +1356,65 @@ test('the user renames a persona, edits its todo and edits, reads and deletes ma
   }, ctx(s));
   assert.equal(empty.ok, true);
   assert.equal((empty.ok ? empty.result as GuiMail[] : []).length, 0);
+});
+
+test('a failed persona file write restores the registry name', async (t) => {
+  const s = setup();
+  track(t, s);
+  const personaId = s.personaIds[1]!;
+  writePersona(s.project.storeDir, personaId, {
+    role: 'dev0', name: 'Dev Zero', home_worktree_id: null, state: 'new', vendor: null,
+    last_vendor_session_id: null,
+  });
+  const dir = join(s.project.storeDir, 'personas', personaId);
+  chmodSync(dir, 0o555);
+  try {
+    const response = await handleGuiRequest({
+      id: '1', method: 'gui.renamePersona',
+      params: { projectId: s.project.id, personaId, name: 'Blocked Name' },
+    }, ctx(s));
+
+    assert.equal(response.ok, false);
+    assert.equal(s.registry.personas.get(personaId)?.name, 'Dev Zero');
+    assert.equal(readPersona(s.project.storeDir, personaId).name, 'Dev Zero');
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+});
+
+test('a failed rename reports when restoring the registry name also fails', async (t) => {
+  const s = setup();
+  track(t, s);
+  const personaId = s.personaIds[1]!;
+  writePersona(s.project.storeDir, personaId, {
+    role: 'dev0', name: 'Dev Zero', home_worktree_id: null, state: 'new', vendor: null,
+    last_vendor_session_id: null,
+  });
+  const dir = join(s.project.storeDir, 'personas', personaId);
+  chmodSync(dir, 0o555);
+  try {
+    const realRename = s.registry.personas.rename.bind(s.registry.personas);
+    let calls = 0;
+    s.registry.personas.rename = (id: string, value: string) => {
+      calls += 1;
+      if (calls === 2) throw new Error('registry unavailable');
+      realRename(id, value);
+    };
+
+    const response = await handleGuiRequest({
+      id: '1', method: 'gui.renamePersona',
+      params: { projectId: s.project.id, personaId, name: 'Changed Name' },
+    }, ctx(s));
+
+    assert.equal(response.ok, false);
+    if (!response.ok) {
+      assert.equal(response.error.code, 'STORE_OFFLINE');
+      assert.match(response.error.message, /restoring "Dev Zero" failed/);
+    }
+    assert.equal(s.registry.personas.get(personaId)?.name, 'Changed Name');
+  } finally {
+    chmodSync(dir, 0o755);
+  }
 });
 
 test('Move preflight is read-only; a crash mid-copy resumes and verifies', async (t) => {
