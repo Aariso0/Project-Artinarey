@@ -548,6 +548,7 @@ test('a failed worktree delete keeps a rehome made while the stop ran', async (t
       writePersona(s.project.storeDir, devId, {
         ...readPersona(s.project.storeDir, devId), home_worktree_id: firstId,
       });
+      s.registry.bindings.release(devId);
       rows = [];
       return true;
     },
@@ -561,8 +562,38 @@ test('a failed worktree delete keeps a rehome made while the stop ran', async (t
   assert.equal(response.ok, false);
   assert.equal(readPersona(s.project.storeDir, devId).home_worktree_id, firstId,
     'rollback does not overwrite a home changed while the stop ran');
+  assert.equal(s.registry.bindings.forWorktree(secondId), undefined,
+    'rollback does not recreate a binding the stop released');
   assert.equal(s.registry.worktrees.list(s.project.id)
     .some((worktree) => worktree.id === secondId), true);
+});
+
+test('a failed worktree delete restores a binding removed by detachment', async (t) => {
+  const s = setup();
+  track(t, s);
+  mkdirSync(s.project.storeDir, { recursive: true });
+  const seniorId = s.personaIds[0]!;
+  const firstId = s.worktreeIds[0]!;
+  seedRunningSession(s, seniorId, firstId);
+  let rows = readSessions(sessionLogFile(s.paths.cacheRoot, s.project.id));
+  const supervisor = supervisorCtx(s, {
+    sessions: () => rows,
+    hardStopSession: async () => {
+      rows = [];
+      return true;
+    },
+  });
+
+  const response = await handleGuiRequest({
+    id: '1', method: 'gui.deleteWorktree',
+    params: { projectId: s.project.id, worktreeId: firstId },
+  }, supervisor);
+
+  assert.equal(response.ok, false);
+  assert.equal(s.registry.bindings.forWorktree(firstId)?.id, seniorId,
+    'rollback restores the binding detachment released');
+  assert.equal(s.registry.worktrees.list(s.project.id)
+    .some((worktree) => worktree.id === firstId), true);
 });
 
 test('deleteWorktree and deleteProject remove folders and registry rows', async (t) => {
