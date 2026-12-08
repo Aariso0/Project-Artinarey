@@ -86,6 +86,7 @@ const snapshots: Snapshots = {
     dataRoot: '/tmp/artinarey',
     projects: [{ id: 'project-1', name: 'Artinarey', storeDir: '/tmp/artinarey/store', bytes: 1024, freeBytes: 512 }],
   },
+  agentsError: null,
   agents: [{
     id: 'agent-1', name: 'Dev Zero', role: 'dev0', projectId: 'project-1',
     homeWorktreeId: 'worktree-1', currentWorktreeId: 'worktree-1', running: true,
@@ -548,6 +549,28 @@ test('loadSnapshots returns data and skips scoped calls without a project', asyn
   assert.deepEqual(scoped.projects, snapshots.projects);
   assert.deepEqual(scoped.personas, []);
   assert.deepEqual(scoped.myMail, []);
+  assert.equal(scoped.agentsError, null);
+});
+
+test('loadSnapshots keeps the workspace snapshot when the Agents read fails', async () => {
+  const failure: DaemonError = { code: 'STORE_OFFLINE', message: 'persona.json is invalid' };
+  const api = new Proxy({} as GuiApi, {
+    get(_target, property) {
+      return async () => {
+        if (property === 'agents') throw failure;
+        if (property === 'projects') return snapshots.projects;
+        if (property === 'storage') return snapshots.storage;
+        return [];
+      };
+    },
+  });
+
+  const loaded = await loadSnapshots(api, 'project-1', 'dev0');
+
+  assert.deepEqual(loaded.projects, snapshots.projects);
+  assert.deepEqual(loaded.storage, snapshots.storage);
+  assert.deepEqual(loaded.agents, []);
+  assert.deepEqual(loaded.agentsError, failure);
 });
 
 test('createApi rejects every malformed reply with BAD_RESPONSE', async () => {
@@ -1213,6 +1236,28 @@ test('Agents tab renders an agent row with its fields and actions', () => {
   assert.match(html, /Edit todo/);
   assert.match(html, /Dev One/);
   assert.equal(calls.length, 0);
+});
+
+test('Agents view reports a failed snapshot without hiding the queue', () => {
+  const html = renderView(createElement(AgentsView, {
+    agents: [],
+    error: { code: 'STORE_OFFLINE', message: 'persona.json is invalid' },
+    queue: snapshots.queue,
+    pendingWakes: snapshots.pendingWakes,
+    projects: snapshots.projects,
+    selectedAgentId: '',
+    onSelectAgent: () => {},
+    handlers: createAgentHandlers({
+      api: offlineApi,
+      projectId: 'project-1',
+      run: () => {},
+      rename: () => {},
+      editTodo: () => {},
+    }),
+  }));
+  assert.match(html, /Agents unavailable/);
+  assert.match(html, /persona\.json is invalid/);
+  assert.match(html, /Dev One/);
 });
 
 test('queue panel renders and its buttons call the right API method', async () => {

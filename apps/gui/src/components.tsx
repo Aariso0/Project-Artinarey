@@ -222,9 +222,11 @@ function projectName(projects: GuiProject[], projectId: string): string {
 }
 
 export function AgentsView({
-  agents, queue, pendingWakes, projects, selectedAgentId, onSelectAgent, handlers, busy = false,
+  agents, error = null, queue, pendingWakes, projects, selectedAgentId, onSelectAgent, handlers,
+  busy = false,
 }: {
   agents: GuiAgent[];
+  error?: DaemonError | null;
   queue: GuiQueueEntry[];
   pendingWakes: GuiPendingWake[];
   projects: GuiProject[];
@@ -236,7 +238,9 @@ export function AgentsView({
   return (
     <div className="stack">
       <Panel id="agents" title="Agents" meta={`${agents.length} agents`}>
-        {agents.length === 0
+        {error
+          ? <EmptyState title="Agents unavailable" message={error.message} />
+          : agents.length === 0
           ? <EmptyState title="No agents" message="Agents appear here once the project has personas." />
           : (
             <Table headers={['Name', 'Role', 'Project', 'Home worktree', 'Current worktree', 'Session', 'Lock', 'Queue', 'Todo', 'Actions']}>

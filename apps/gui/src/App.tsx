@@ -34,6 +34,7 @@ export type Snapshots = {
   approvals: GuiApproval[];
   storage: GuiStorage | null;
   agents: GuiAgent[];
+  agentsError: DaemonError | null;
   locks: GuiWorktreeLock[];
   queue: GuiQueueEntry[];
   pendingWakes: GuiPendingWake[];
@@ -60,7 +61,7 @@ const USER_READER = 'user';
 const EMPTY: Snapshots = {
   projects: [], personas: [], worktrees: [], mail: [], myMail: [], tasks: [], leases: [],
   sessions: [], preMerge: [], audit: [], approvals: [], storage: null,
-  agents: [], locks: [], queue: [], pendingWakes: [],
+  agents: [], agentsError: null, locks: [], queue: [], pendingWakes: [],
 };
 
 export function initialScopeState(projectId: string): ScopeState {
@@ -287,21 +288,26 @@ export async function loadSnapshots(
     const [projects, storage] = await Promise.all([api.projects(), api.storage()]);
     return { ...EMPTY, projects, storage };
   }
+  const agentsRequest = api.agents(projectId).then(
+    (agents) => ({ agents, agentsError: null }),
+    (err: unknown) => ({ agents: [] as GuiAgent[], agentsError: typedError(err) }),
+  );
   const [
     projects, personas, worktrees, mail, myMail, tasks, leases, sessions, preMerge, audit,
-    approvals, storage, agents, locks, queue, pendingWakes,
+    approvals, storage, locks, queue, pendingWakes,
   ] = await Promise.all([
     api.projects(), api.personas(projectId), api.worktrees(projectId),
     api.mail(scopedMailQuery(projectId, recipient, reader)),
     api.mail(myMailQuery(projectId)), api.tasks(projectId),
     api.leases(projectId), api.sessions(projectId), api.preMerge(projectId),
     api.audit(projectId), api.approvals(projectId), api.storage(),
-    api.agents(projectId), api.locks(projectId), api.queue(projectId),
+    api.locks(projectId), api.queue(projectId),
     api.pendingWakes(projectId),
   ]);
+  const { agents, agentsError } = await agentsRequest;
   return {
     projects, personas, worktrees, mail, myMail, tasks, leases, sessions, preMerge,
-    audit, approvals, storage, agents, locks, queue, pendingWakes,
+    audit, approvals, storage, agents, agentsError, locks, queue, pendingWakes,
   };
 }
 
@@ -861,6 +867,7 @@ export function AppView({
       value: 'agents', label: 'Agents', badge: snapshots.queue.length,
       content: <AgentsView
         agents={snapshots.agents}
+        error={snapshots.agentsError}
         queue={snapshots.queue}
         pendingWakes={snapshots.pendingWakes}
         projects={snapshots.projects}
