@@ -4,16 +4,16 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  claimShared, createPersona, createTask, newId, openRegistry, readPersona, readTasks, readTodo,
-  releaseShared, resolveApproval, resolveXdgPaths, sharedOwners, uncoveredFiles, updateTask,
-  writeMarker,
-  writePersona, writeTodo,
+  buildIndex, claimShared, createPersona, createTask, newId, openRegistry, readPersona, readTasks,
+  readTodo, rehomePersona, releaseShared, resolveApproval, resolveXdgPaths, sendMail, sharedOwners,
+  uncoveredFiles, updateTask, writeMarker, writePersona, writeTodo,
   type Identity,
 } from '@artinarey/core';
 import {
   readChatSettlementState, SessionSupervisor, spawnNotifier,
   type Notifier, type SessionAdapter, type TimerApi,
 } from './sessions.ts';
+import type { OpencodeMessage, OpencodeSessionStatus } from './opencode.ts';
 import { dispatchTool, type RpcContext } from './tools.ts';
 
 type ServeState = { pid: number; port: number; password: string; startedAt: string };
@@ -22,6 +22,9 @@ type FakeAdapter = SessionAdapter & {
   prompts: Array<{ sessionId: string; text: string; id?: string }>;
   sessions: string[];
   interrupted: string[];
+  messages: OpencodeMessage[];
+  status: OpencodeSessionStatus;
+  busyChildren: string[];
   failPrompt: boolean;
   failInterrupt: boolean;
 };
@@ -30,6 +33,7 @@ function fakeAdapter(): FakeAdapter {
   const prompts: Array<{ sessionId: string; text: string; id?: string }> = [];
   const sessions: string[] = [];
   const interrupted: string[] = [];
+  const messages: OpencodeMessage[] = [];
   const state: ServeState = {
     pid: process.pid, port: 41000, password: 'pw', startedAt: 'now',
   };
@@ -37,6 +41,9 @@ function fakeAdapter(): FakeAdapter {
     prompts,
     sessions,
     interrupted,
+    messages,
+    status: 'idle' as OpencodeSessionStatus,
+    busyChildren: [] as string[],
     failPrompt: false,
     failInterrupt: false,
     async ensureServe() { return state; },
@@ -49,6 +56,9 @@ function fakeAdapter(): FakeAdapter {
       if (fake.failPrompt) throw new Error('prompt rejected');
       prompts.push({ sessionId, text, id });
     },
+    async readMessages() { return fake.messages; },
+    async readSessionStatus() { return fake.status; },
+    async readBusyChildren() { return fake.busyChildren; },
     async interrupt() {},
     async interruptSession(sessionId) {
       if (fake.failInterrupt) throw new Error('interrupt failed');
@@ -593,6 +603,82 @@ test('concurrent launches are counted once after their registry rows exist', asy
   }
 });
 
+test('a removal cancels a launch before it records a session or sends a prompt', async () => {
+  const s = setup();
+  try {
+    const release = gateServe(s.adapter);
+    const launch = s.supervisor.requestSession(s.caller, {
+      persona_id: s.devs[0]!, task_id: 'T-0',
+    });
+    await waitFor(() => s.supervisor.liveCount(s.project.id) === 1);
+    s.supervisor.cancelLaunches(s.project.id);
+    release();
+
+    const result = await launch;
+    assert.equal(result.ok, false);
+    assert.deepEqual(s.adapter.prompts, []);
+    assert.deepEqual(s.registry.sessions.list(s.project.id), []);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+    assert.equal(s.supervisor.liveCount(s.project.id), 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed settlement during a canceled launch does not poison the worktree', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const release = gateCreateSession(s.adapter);
+    const launch = s.supervisor.startForUser(s.project.id, s.devs[0]!, 'first');
+    await waitFor(() => s.registry.sessions.list(s.project.id).length === 1);
+    s.supervisor.cancelLaunches(s.project.id, s.worktreeIds[1]!);
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+    release();
+    await assert.rejects(launch);
+
+    rmSync(tasksFile, { recursive: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const leftover = readTasks(s.project.storeDir).find((task) =>
+      task.title === 'Chat with dev0' && task.status !== 'done');
+    if (leftover) {
+      updateTask(s.project.storeDir, leftover.id, { status: 'done' });
+      releaseShared(s.project.storeDir, leftover.id);
+    }
+
+    const retry = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'second');
+    assert.equal(retry.ok, true, retry.ok ? '' : `${retry.code}: ${retry.message}`);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a removal cancels a launch that already has a registry row', async () => {
+  const s = setup();
+  try {
+    const release = gateCreateSession(s.adapter);
+    const launch = s.supervisor.requestSession(s.caller, {
+      persona_id: s.devs[0]!, task_id: 'T-0',
+    });
+    await waitFor(() => s.registry.sessions.list(s.project.id).length === 1);
+    s.supervisor.cancelLaunches(s.project.id, s.worktreeIds[1]!);
+    release();
+
+    const result = await launch;
+    assert.equal(result.ok, false);
+    assert.deepEqual(s.adapter.prompts, []);
+    assert.deepEqual(s.adapter.interrupted, ['vendor-1']);
+    const row = s.registry.sessions.list(s.project.id)[0]!;
+    assert.ok(row.endedAt);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+    assert.equal(s.supervisor.liveCount(s.project.id), 0);
+  } finally {
+    cleanup(s);
+  }
+});
+
 test('an approved cap spawn reserves capacity before its first await', async () => {
   const s = setup(6);
   try {
@@ -658,11 +744,18 @@ test('an unconfirmed vendor cleanup keeps the session visible and its persona he
     const running = s.supervisor.sessions(s.project.id);
     assert.equal(running[0]?.status, 'running');
     assert.equal(s.supervisor.liveCount(s.project.id), 1, 'the registry row alone counts the launch');
+    const held = s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === s.worktreeIds[1]!);
+    assert.equal(held?.sessionId, registrySession.id, 'the lock waits for a confirmed interrupt');
+    assert.equal(held?.holder, s.devs[0]);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
 
     s.adapter.failInterrupt = false;
     assert.equal(await s.supervisor.stopSession(running[0]!.id), true);
     assert.equal(s.supervisor.sessions(s.project.id)[0]?.status, 'stopped');
     assert.equal(s.supervisor.liveCount(s.project.id), 0);
+    assert.equal(s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === s.worktreeIds[1]!)?.holder, null);
   } finally {
     cleanup(s);
   }
@@ -839,7 +932,26 @@ function chatTaskWithPendingWork(s: ReturnType<typeof setup>): { caller: Identit
   };
 }
 
-test('a user Chat start reuses the supervisor with the todo and message in the first prompt', async () => {
+test('a hard-stopped session is not reused by the next Chat launch', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const first = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'first');
+    assert.equal(first.ok, true, first.ok ? '' : `${first.code}: ${first.message}`);
+    if (!first.ok) return;
+    assert.equal(await s.supervisor.hardStopSession(first.session.id), true);
+
+    const second = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'second');
+    assert.equal(second.ok, true, second.ok ? '' : `${second.code}: ${second.message}`);
+    if (!second.ok) return;
+    assert.notEqual(second.vendorSessionId, first.vendorSessionId);
+    assert.match(s.adapter.prompts.at(-1)!.text, /## User message\nsecond/);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a user Chat start reuses the supervisor with the todo tool and message in the first prompt', async () => {
   const s = setup(2);
   try {
     prepareChatPersona(s);
@@ -853,7 +965,8 @@ test('a user Chat start reuses the supervisor with the todo and message in the f
 
     const prompt = s.adapter.prompts[0]!.text;
     assert.match(s.adapter.prompts[0]!.id ?? '', /^msg_/, 'OpenCode prompt ids start with msg_');
-    assert.ok(prompt.startsWith('You are Dev 0.\n\n## Persona todo\nDoing: the gate.'));
+    assert.ok(prompt.startsWith('You are Dev 0.\n\n# Shared rules\n'));
+    assert.match(prompt, /## Persona todo\nCall `todo` to read your note\./);
     assert.match(prompt, /## User message\nPlease finish the gate\./);
     assert.match(prompt, /## Task \S+: Chat with dev0/);
     assert.match(prompt, /## Scope \(your lease\)\n- \*\*\/\*/);
@@ -866,6 +979,164 @@ test('a user Chat start reuses the supervisor with the todo and message in the f
     assert.deepEqual(task!.scope, ['**/*']);
     assert.equal(task!.worktreeId, s.worktreeIds[1]);
     assert.deepEqual(uncoveredFiles([task!], ['package.json', 'src/nested/file.ts', 'docs/readme.md']), []);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('Chat reads the real vendor transcript for the persona latest session', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    const messages: OpencodeMessage[] = [
+      { id: 'msg_1', role: 'user', parts: [{ type: 'text', text: 'hello' }] },
+      { id: 'msg_2', role: 'assistant', parts: [{ type: 'text', text: 'real reply' }] },
+    ];
+    s.adapter.messages = messages;
+
+    assert.deepEqual(
+      await s.supervisor.readChatMessages(s.project.id, s.devs[0]!),
+      messages,
+    );
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('Chat reports thinking only while the vendor session is busy', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+
+    s.adapter.status = 'busy';
+    assert.deepEqual(await s.supervisor.readChatStatus(s.project.id, s.devs[0]!), {
+      sessionId: started.session.id, thinking: true,
+    });
+    s.adapter.status = 'idle';
+    assert.deepEqual(await s.supervisor.readChatStatus(s.project.id, s.devs[0]!), {
+      sessionId: started.session.id, thinking: false,
+    });
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a restarted Chat stops a busy session only after confirmation and keeps its worktree', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const first = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : `${first.code}: ${first.message}`);
+    if (!first.ok) return;
+    const worktreeId = first.session.worktreeId;
+    const oldVendor = first.session.vendorSessionId;
+    s.adapter.status = 'busy';
+
+    const refused = await s.supervisor.restartForUser(
+      s.project.id, s.devs[0]!, 'continue', worktreeId, false,
+    );
+    assert.equal(refused.ok, false);
+    assert.equal(refused.ok ? '' : refused.code, 'NEEDS_CONFIRMATION');
+    assert.deepEqual(s.adapter.interrupted, []);
+
+    const restarted = await s.supervisor.restartForUser(
+      s.project.id, s.devs[0]!, 'continue as dev0', worktreeId, true,
+    );
+    assert.equal(restarted.ok, true, restarted.ok ? '' : `${restarted.code}: ${restarted.message}`);
+    assert.deepEqual(s.adapter.interrupted, [oldVendor]);
+    assert.equal(restarted.ok ? restarted.session.worktreeId : '', worktreeId);
+    assert.match(s.adapter.prompts[1]!.text, /## User message\ncontinue as dev0/);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a stopped Chat releases the worktree binding its session created', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+    const worktreeId = started.session.worktreeId;
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, s.devs[0]);
+
+    const stopped = await s.supervisor.stopSession(started.session.id);
+    assert.equal(stopped, true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId), undefined);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a stopped session keeps a binding it did not create', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const personaId = s.devs[0]!;
+    const worktreeId = s.worktreeIds[1]!;
+    s.registry.bindings.bind(personaId, worktreeId);
+    const started = await s.supervisor.startForUser(s.project.id, personaId, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+
+    const stopped = await s.supervisor.stopSession(started.session.id);
+    assert.equal(stopped, true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, personaId);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a stopped session does not release a binding authorized only by an older session', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const personaId = s.devs[0]!;
+    const worktreeId = s.worktreeIds[1]!;
+    const first = await s.supervisor.startForUser(s.project.id, personaId, 'hello');
+    assert.equal(first.ok, true, first.ok ? '' : `${first.code}: ${first.message}`);
+    if (!first.ok) return;
+    assert.equal(await s.supervisor.stopSession(first.session.id), true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId), undefined);
+
+    s.registry.bindings.bind(personaId, worktreeId);
+    const second = await s.supervisor.startForUser(s.project.id, personaId, 'again');
+    assert.equal(second.ok, true, second.ok ? '' : `${second.code}: ${second.message}`);
+    if (!second.ok) return;
+    assert.equal(await s.supervisor.stopSession(second.session.id), true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, personaId);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('an overlapping stop is rejected while the first stop is still waiting', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : `${started.code}: ${started.message}`);
+    if (!started.ok) return;
+    const worktreeId = started.session.worktreeId;
+
+    let releaseInterrupt!: () => void;
+    s.adapter.interruptSession = async () => {
+      await new Promise<void>((resolve) => { releaseInterrupt = resolve; });
+    };
+    const first = s.supervisor.stopSession(started.session.id);
+    const second = await s.supervisor.stopSession(started.session.id);
+    assert.equal(second, false);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, s.devs[0]);
+
+    releaseInterrupt();
+    assert.equal(await first, true);
+    assert.equal(s.registry.bindings.forWorktree(worktreeId), undefined);
   } finally {
     cleanup(s);
   }
@@ -1228,6 +1499,251 @@ test('a failed shared release is retried after the Chat task is already done', a
     retry(1);
     assert.equal(sharedOwners(s.project.storeDir).has(sharedFile), false);
     assert.equal(s.timers.handles.length, 2);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a follow-up Chat reacquires the lock, binding and lease before prompting', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, s.worktreeIds[1]!, started.vendorSessionId,
+    ), true);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+    const promptsBefore = s.adapter.prompts.length;
+
+    assert.equal(await s.supervisor.sendMessage(started.session.id, 'follow up'), true);
+
+    assert.equal(s.adapter.prompts.length, promptsBefore + 1);
+    assert.equal(s.adapter.prompts.at(-1)?.text, 'follow up');
+    const lock = s.supervisor.locks(s.project.id)
+      .find((candidate) => candidate.worktreeId === s.worktreeIds[1]!);
+    assert.equal(lock?.holder, s.devs[0]);
+    assert.equal(lock?.sessionId, started.session.id);
+    assert.ok(lock?.taskId);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === lock?.taskId)?.status,
+      'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), lock?.taskId);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('an uncertain follow-up delivery keeps its lock, binding and lease', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
+
+    s.adapter.sendPrompt = async () => { throw new Error('response lost'); };
+    assert.equal(await s.supervisor.sendMessage(started.session.id, 'follow up'), true);
+
+    const lock = s.supervisor.locks(s.project.id)
+      .find((candidate) => candidate.worktreeId === s.worktreeIds[1]!);
+    assert.equal(lock?.holder, s.devs[0]);
+    assert.equal(lock?.sessionId, started.session.id);
+    assert.ok(lock?.taskId);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
+    assert.equal(readTasks(s.project.storeDir).find((task) => task.id === lock?.taskId)?.status,
+      'in_progress');
+    assert.equal(sharedOwners(s.project.storeDir).get('package.json'), lock?.taskId);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('concurrent follow-ups for one session deliver only one prompt', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
+    const promptsBefore = s.adapter.prompts.length;
+
+    const sendPrompt = s.adapter.sendPrompt.bind(s.adapter);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { entered = resolve; });
+    s.adapter.sendPrompt = async (...args) => {
+      entered();
+      await gate;
+      await sendPrompt(...args);
+      s.adapter.status = 'busy';
+    };
+
+    const first = s.supervisor.sendMessage(started.session.id, 'one');
+    await reached;
+    const second = s.supervisor.sendMessage(started.session.id, 'two');
+    release();
+    assert.equal(await first, true);
+    assert.equal(await second, false);
+    assert.equal(s.adapter.prompts.length, promptsBefore + 1);
+    assert.equal(s.adapter.prompts.at(-1)?.text, 'one');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a follow-up Chat refuses a session that is not confirmed idle without prompting', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
+    const promptsBefore = s.adapter.prompts.length;
+
+    for (const status of ['busy', 'retry', 'unknown'] as const) {
+      s.adapter.status = status;
+      assert.equal(await s.supervisor.sendMessage(started.session.id, 'follow up'), false, status);
+      assert.equal(s.adapter.prompts.length, promptsBefore, status);
+      assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined, status);
+    }
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a stop waits for a prompt already in flight and refuses a later follow-up', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    await s.supervisor.sessionIdle(s.project.id, s.worktreeIds[1]!, started.vendorSessionId);
+
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let delivering = false;
+    s.adapter.sendPrompt = async () => { delivering = true; await pending; };
+    const send = s.supervisor.sendMessage(started.session.id, 'follow up');
+    await waitFor(() => delivering);
+
+    const stop = s.supervisor.stopSession(started.session.id);
+    assert.equal(await s.supervisor.sendMessage(started.session.id, 'late follow up'), false);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(s.adapter.interrupted, [], 'the stop waits for the delivery');
+
+    release();
+    assert.equal(await send, true);
+    assert.equal(await stop, true);
+    assert.deepEqual(s.adapter.interrupted, [started.vendorSessionId]);
+    assert.equal(s.supervisor.sessions(s.project.id)[0]?.status, 'stopped');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a stopped session never releases a binding claimed after its own was released', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0]);
+
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, s.worktreeIds[1]!, started.vendorSessionId,
+    ), true);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!), undefined);
+
+    s.registry.bindings.bind(s.devs[0]!, s.worktreeIds[1]!);
+    assert.equal(await s.supervisor.stopSession(started.session.id), true);
+    assert.equal(s.registry.bindings.forWorktree(s.worktreeIds[1]!)?.id, s.devs[0],
+      'the later binding belongs to another lifetime');
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a wake blocked by a shared lease in another worktree retries until it clears', async () => {
+  const s = setup(3);
+  try {
+    rehomePersona(s.registry, s.project.storeDir, s.devs[0]!, s.worktreeIds[0]!);
+    const blockerTask = newId();
+    createTask(s.project.storeDir, {
+      id: blockerTask, projectId: s.project.id, title: 'Blocker', scope: ['src/**'],
+      assignee: 'senior-dev', status: 'in_progress', worktreeId: s.worktreeIds[1]!,
+      branch: null, createdAt: new Date().toISOString(),
+    });
+    claimShared(s.project.storeDir, blockerTask, ['package.json']);
+
+    const personas = s.registry.personas.list(s.project.id).map((persona) => ({
+      id: persona.id,
+      name: persona.name,
+      role: persona.role,
+      homeWorktreeId: readPersona(s.project.storeDir, persona.id).home_worktree_id,
+    }));
+    const sender = personas.find((persona) => persona.id === s.caller.personaId);
+    assert.ok(sender);
+    const mail = await sendMail(s.project.storeDir, {
+      id: newId(), from: sender.name, to: ['Dev 0'], subject: 'Blocked wake',
+      kind: 'task', action: 'review the gate', body: 'Please review the change.',
+    }, { personas, sender });
+    buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+    assert.equal(s.supervisor.pendingWakes(s.project.id).length, 1);
+
+    await s.supervisor.notifyMail(s.project.id, mail.id);
+    assert.equal(s.supervisor.queue(s.project.id).length, 1, 'the wake stays queued');
+    assert.equal(s.adapter.prompts.length, 0);
+
+    releaseShared(s.project.storeDir, blockerTask);
+    assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
+    assert.equal(s.timers.handles.length, 1, 'one queue retry is pending');
+    const retry = s.timers.handles.at(-1) as { callback: () => void };
+    retry.callback();
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    assert.equal(s.supervisor.queue(s.project.id).length, 0);
+    assert.equal(s.adapter.prompts.length, 1);
+    assert.match(s.adapter.prompts[0]!.text, /new mail in Artinarey/i);
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a failed wake handoff restores the binding it displaced', async () => {
+  const s = setup(3);
+  try {
+    const worktreeId = s.worktreeIds[0]!;
+    rehomePersona(s.registry, s.project.storeDir, s.devs[0]!, worktreeId);
+    s.registry.bindings.bind(s.devs[1]!, worktreeId);
+
+    const personas = s.registry.personas.list(s.project.id).map((persona) => ({
+      id: persona.id,
+      name: persona.name,
+      role: persona.role,
+      homeWorktreeId: readPersona(s.project.storeDir, persona.id).home_worktree_id,
+    }));
+    const sender = personas.find((persona) => persona.id === s.caller.personaId);
+    assert.ok(sender);
+    const mail = await sendMail(s.project.storeDir, {
+      id: newId(), from: sender.name, to: ['Dev 0'], subject: 'Wake handoff',
+      kind: 'task', action: 'review the gate', body: 'Please review the change.',
+    }, { personas, sender });
+    buildIndex(join(s.paths.cacheRoot, s.project.id, 'index.sqlite'), s.project.storeDir);
+
+    s.adapter.ensureServe = async () => { throw new Error('serve down'); };
+    await s.supervisor.notifyMail(s.project.id, mail.id);
+
+    assert.equal(s.supervisor.queue(s.project.id).length, 1, 'the wake stays queued');
+    assert.equal(s.registry.bindings.forWorktree(worktreeId)?.id, s.devs[1]!,
+      'the displaced binding comes back');
+    assert.equal(s.supervisor.sessions(s.project.id).filter((row) => row.status === 'running').length, 0);
   } finally {
     cleanup(s);
   }
@@ -1784,6 +2300,46 @@ test('a failed reconciliation retries the Chat task after restart', () => {
     assert.equal(sharedOwners(s.project.storeDir).has('package.json'), false);
     const journal = readFileSync(join(s.project.storeDir, 'events', 'leases.jsonl'), 'utf8');
     assert.match(journal, new RegExp(`"type":"shared_release","taskId":"${taskId}"`));
+  } finally {
+    cleanup(s);
+  }
+});
+
+test('a settlement retry for an unregistered project keeps its marker and does not reject', async () => {
+  const s = setup(2);
+  try {
+    prepareChatPersona(s);
+    const started = await s.supervisor.startForUser(s.project.id, s.devs[0]!, 'hello');
+    assert.equal(started.ok, true, started.ok ? '' : started.message);
+    if (!started.ok) return;
+    const worktreeId = s.worktreeIds[1]!;
+    const taskId = s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === worktreeId)?.taskId;
+    assert.ok(taskId);
+
+    const tasksFile = join(s.project.storeDir, 'events', 'tasks.jsonl');
+    renameSync(tasksFile, `${tasksFile}.saved`);
+    mkdirSync(tasksFile);
+    assert.equal(await s.supervisor.sessionIdle(
+      s.project.id, worktreeId, started.vendorSessionId,
+    ), true);
+    rmSync(tasksFile, { recursive: true, force: true });
+    renameSync(`${tasksFile}.saved`, tasksFile);
+    const pending = s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === worktreeId)?.pendingSettlement;
+    assert.ok(pending, 'the failed settlement is marked for retry');
+
+    const getProject = s.registry.projects.get.bind(s.registry.projects);
+    s.registry.projects.get = (id) => id === s.project.id ? undefined : getProject(id);
+    const retry = s.timers.handles.at(-1) as { callback: () => void };
+    retry.callback();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(readTasks(s.project.storeDir).find((row) => row.id === taskId)?.status,
+      'in_progress', 'the task stays active when its store cannot be resolved');
+    assert.ok(s.supervisor.locks(s.project.id)
+      .find((lock) => lock.worktreeId === worktreeId)?.pendingSettlement,
+    'the marker is kept for a project that is no longer registered');
   } finally {
     cleanup(s);
   }

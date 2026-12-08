@@ -166,18 +166,63 @@ test('risky detection names network, global git and outside paths but not local 
 
 const committedRoles = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'roles');
 
-test('committed role cards state each identity and its working rules', () => {
-  const roles: Record<string, string> = {
-    'senior-dev': 'senior dev', developer: 'developer',
-    researcher: 'researcher', tester: 'tester',
+function sharedRules(): string {
+  return readFileSync(join(committedRoles, 'common.md'), 'utf8').trim();
+}
+
+test('the shared rules forbid merging and allow a pushed, proposed branch', () => {
+  const common = sharedRules();
+  assert.match(common, /Never merge/);
+  assert.match(common, /user merges by hand/);
+  assert.match(common, /Push only a finished branch/);
+  assert.match(common, /open a PR/);
+});
+
+test('committed role cards compose shared rules with each identity', () => {
+  const roles: Record<string, RegExp[]> = {
+    'senior-dev': [
+      /senior dev/i, /assign_task/, /request_session/, /one task per persona/i,
+      /never merge/i, /do not review/i,
+    ],
+    developer: [
+      /developer/i, /request_scope/, /task_update/, /commit/i, /tester/i,
+      /findings/i, /loop passed/i, /never merge/i, /ready_for_review/, /PR/,
+    ],
+    researcher: [
+      /researcher/i, /do not write code/i, /license/i, /decision record/i,
+      /recommendation/i, /write it manually/i,
+    ],
+    tester: [
+      /tester/i, /never fix code/i, /severity/i, /expected/i, /actual/i,
+      /re-test/i, /findings/i,
+    ],
   };
-  for (const [role, label] of Object.entries(roles)) {
-    const card = readFileSync(join(committedRoles, `${role}.md`), 'utf8');
-    assert.match(card, new RegExp(label, 'i'));
-    assert.match(card, /may not/i);
-    assert.match(card, /check your inbox for new mail/i);
-    assert.match(card, /`todo\.md`/);
-    assert.match(card, /merges branches by hand/i);
+  for (const [role, patterns] of Object.entries(roles)) {
+    const card = readRoleCard(committedRoles, role);
+    assert.ok(card.startsWith('# '), `${role} must start with a role heading`);
+    for (const pattern of patterns) assert.match(card, pattern, `${role} must state ${pattern}`);
+    assert.match(card, /## Responsibilities/);
+    assert.match(card, /## Rules/);
+    assert.match(card, /## Workflow/);
+    assert.match(card, /## Output/);
+    assert.match(card, /check_in/);
+    assert.match(card, /docs\/index\.md/);
+    assert.match(card, /Never write an inline comment/i);
+    assert.match(card, /do not rewrite existing docs/i);
+    assert.match(card, /mark_done/);
+    assert.match(card, /request_scope/);
+    assert.match(card, /user merges by hand/i);
+    assert.match(card, /Mail only when the recipient must act/i);
+  }
+});
+
+test('the shared rules appear once, after the role card', () => {
+  const common = sharedRules();
+  assert.ok(common.length > 0);
+  for (const role of ['senior-dev', 'developer', 'researcher', 'tester']) {
+    const card = readRoleCard(committedRoles, role);
+    assert.ok(card.includes(common), `${role} must include common.md`);
+    assert.ok(card.indexOf('# Shared rules') > card.indexOf('# '), `${role} must put shared rules after the role`);
   }
 });
 
@@ -187,7 +232,10 @@ test('role cards fall back to committed defaults when no override exists', () =>
     const overrides = join(root, 'roles');
     mkdirSync(overrides, { recursive: true });
     for (const role of ['senior-dev', 'developer', 'researcher', 'tester']) {
-      const expected = readFileSync(join(committedRoles, `${role}.md`), 'utf8').trim();
+      const expected = [
+        readFileSync(join(committedRoles, `${role}.md`), 'utf8').trim(),
+        sharedRules(),
+      ].join('\n\n');
       assert.equal(readRoleCard(overrides, role), expected);
       assert.ok(expected.length > 0);
     }
@@ -196,69 +244,55 @@ test('role cards fall back to committed defaults when no override exists', () =>
   }
 });
 
-test('an existing role-card override wins, including an empty one', () => {
+test('a role override replaces only the role part and keeps the shared rules', () => {
   const root = temp();
   try {
     const overrides = join(root, 'roles');
     mkdirSync(overrides, { recursive: true });
     const card = join(overrides, 'developer.md');
     writeFileSync(card, 'Local developer instructions.\n');
-    assert.equal(readRoleCard(overrides, 'developer'), 'Local developer instructions.');
+    assert.equal(
+      readRoleCard(overrides, 'developer'),
+      `Local developer instructions.\n\n${sharedRules()}`,
+    );
     writeFileSync(card, '\n');
-    assert.equal(readRoleCard(overrides, 'developer'), '');
-    const prompt = buildFirstPrompt({
-      role: 'developer',
-      roleCard: readRoleCard(overrides, 'developer'),
-      todo: '',
-      handoff: '',
-      task: { id: 'T-1', title: 'M5', scope: ['src/**'], body: 'Build the adapter.' },
-    });
-    assert.ok(prompt.startsWith('You are the developer.'));
-    assert.ok(!prompt.includes('You are a developer building'));
+    assert.equal(readRoleCard(overrides, 'developer'), sharedRules());
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('the first prompt puts the live todo right after the role card and keeps the rules', () => {
-  const prompt = buildFirstPrompt({
-    role: 'developer',
-    roleCard: 'You are the project developer.',
-    todo: 'Doing: the lease gate.\nDone: reconnect tests.\nNext: Chat session.',
-    handoff: 'Finish the gate.',
-    message: 'Please continue with the gate.',
-    task: { id: 'T-9', title: 'Gate', scope: ['src/**'], body: '' },
-  });
-  assert.ok(prompt.startsWith('You are the project developer.\n\n## Persona todo\n'));
-  assert.match(prompt, /Done: reconnect tests\./);
-  assert.ok(prompt.indexOf('## Persona todo') < prompt.indexOf('## User message'));
-  assert.ok(prompt.indexOf('## User message') < prompt.indexOf('## Handoff from the previous persona'));
-  assert.match(prompt, /## Task T-9: Gate/);
-  assert.match(prompt, /## Scope \(your lease\)\n- src\/\*\*/);
-  assert.match(prompt, /[Cc]all `check_in` first/);
-  assert.match(prompt, /Check `inbox` at task start and end\./);
-
-  const fresh = buildFirstPrompt({
-    role: 'developer', roleCard: 'You are the project developer.', todo: '',
-    handoff: '', task: { id: 'T-1', title: 'Start', scope: ['**/*'], body: '' },
-  });
-  assert.match(fresh, /## Persona todo\nNo note yet\./);
-});
-
-test('an unknown role keeps the original first-prompt fallback', () => {
+test('a common override replaces only the shared part and keeps the role', () => {
   const root = temp();
   try {
     const overrides = join(root, 'roles');
     mkdirSync(overrides, { recursive: true });
-    assert.equal(readRoleCard(overrides, 'admiral'), '');
+    writeFileSync(join(overrides, 'common.md'), 'Local shared rules.\n');
+    const role = readFileSync(join(committedRoles, 'developer.md'), 'utf8').trim();
+    assert.equal(readRoleCard(overrides, 'developer'), `${role}\n\nLocal shared rules.`);
+    writeFileSync(join(overrides, 'common.md'), '\n');
+    assert.equal(readRoleCard(overrides, 'developer'), role);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an unknown role keeps the fallback identity and still gets the shared rules', () => {
+  const root = temp();
+  try {
+    const overrides = join(root, 'roles');
+    mkdirSync(overrides, { recursive: true });
+    assert.equal(
+      readRoleCard(overrides, 'admiral'),
+      `You are the admiral.\n\n${sharedRules()}`,
+    );
     const prompt = buildFirstPrompt({
       role: 'admiral',
       roleCard: readRoleCard(overrides, 'admiral'),
-      todo: '',
       handoff: 'Finish the tests.',
       task: { id: 'T-1', title: 'M5', scope: ['src/**', 'docs'], body: 'Build the adapter.' },
     });
-    assert.ok(prompt.startsWith('You are the admiral.'));
+    assert.ok(prompt.startsWith('You are the admiral.\n\n'));
     assert.match(prompt, /Finish the tests\./);
     assert.match(prompt, /Task T-1: M5/);
     assert.match(prompt, /- src\/\*\*/);
@@ -267,4 +301,28 @@ test('an unknown role keeps the original first-prompt fallback', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('the first prompt tells the agent to read its todo and keeps the rules', () => {
+  const prompt = buildFirstPrompt({
+    role: 'developer',
+    roleCard: 'You are the project developer.',
+    handoff: 'Finish the gate.',
+    message: 'Please continue with the gate.',
+    task: { id: 'T-9', title: 'Gate', scope: ['src/**'], body: '' },
+  });
+  assert.ok(prompt.startsWith('You are the project developer.\n\n## Persona todo\n'));
+  assert.match(prompt, /Call `todo` to read your note\./);
+  assert.ok(prompt.indexOf('## Persona todo') < prompt.indexOf('## User message'));
+  assert.ok(prompt.indexOf('## User message') < prompt.indexOf('## Handoff from the previous persona'));
+  assert.match(prompt, /## Task T-9: Gate/);
+  assert.match(prompt, /## Scope \(your lease\)\n- src\/\*\*/);
+  assert.match(prompt, /[Cc]all `check_in` first/);
+  assert.match(prompt, /Check `inbox` at task start and end\./);
+
+  const fresh = buildFirstPrompt({
+    role: 'developer', roleCard: 'You are the project developer.',
+    handoff: '', task: { id: 'T-1', title: 'Start', scope: ['**/*'], body: '' },
+  });
+  assert.match(fresh, /## Persona todo\nCall `todo` to read your note\./);
 });

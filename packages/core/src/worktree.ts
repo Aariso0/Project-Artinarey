@@ -8,7 +8,8 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { ArtinareyError } from './errors.ts';
 import {
-  assertPlainMarkerPath, auditWorktreeRemoval, MARKER_FILE, readMarker, writeMarker,
+  assertPlainMarkerPath, auditWorktreeRemoval, auditWorktreeUnregistration,
+  MARKER_FILE, readMarker, writeMarker,
 } from './identity.ts';
 import { newId } from './ids.ts';
 import type { Registry, Worktree } from './registry.ts';
@@ -618,6 +619,11 @@ export function removeWorktree(registry: Registry, projectId: string, id: string
   if (registry.bindings.forWorktree(id)) {
     throw new ArtinareyError('INVALID_INPUT', `worktree is bound to a persona: ${id}`);
   }
+  if (registry.sessions.list(projectId).some(
+    (session) => session.worktreeId === id && !session.endedAt,
+  )) {
+    throw new ArtinareyError('DIRECTORY_BUSY', `worktree has a live session: ${id}`);
+  }
   const owned: OwnedEnv = new Map();
   for (const entry of readMarker(worktree.path)?.generated_env ?? []) {
     // The marker is user-writable data, never a source of arbitrary paths.
@@ -670,6 +676,43 @@ export function removeWorktree(registry: Registry, projectId: string, id: string
   }
   try {
     auditWorktreeRemoval(project.storeDir, id, sessionsRemoved);
+    return { removed: true, auditWritten: true };
+  } catch (err) {
+    return {
+      removed: true,
+      auditWritten: false,
+      auditError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export function unregisterWorktree(
+  registry: Registry, projectId: string, id: string,
+): WorktreeRemovalResult {
+  const worktree = registry.worktrees.list(projectId).find((row) => row.id === id);
+  if (!worktree) throw new ArtinareyError('NOT_FOUND', `unknown worktree: ${id}`);
+  if (registry.bindings.forWorktree(id)) {
+    throw new ArtinareyError('INVALID_INPUT', `worktree is bound to a persona: ${id}`);
+  }
+  if (registry.sessions.list(projectId).some(
+    (session) => session.worktreeId === id && !session.endedAt,
+  )) {
+    throw new ArtinareyError('DIRECTORY_BUSY', `worktree has a live session: ${id}`);
+  }
+  const project = registry.projects.get(projectId);
+  const sessionsRemoved = registry.sessions.list(projectId)
+    .filter((session) => session.worktreeId === id).length;
+  const marker = readMarker(worktree.path);
+  if (marker?.project_id === projectId && marker.worktree_id === id) {
+    rmSync(join(worktree.path, MARKER_FILE), { force: true });
+  }
+  registry.sessions.deleteForWorktree(id);
+  registry.worktrees.delete(id);
+  if (!project) {
+    return { removed: true, auditWritten: false, auditError: 'no project store for audit' };
+  }
+  try {
+    auditWorktreeUnregistration(project.storeDir, id, sessionsRemoved);
     return { removed: true, auditWritten: true };
   } catch (err) {
     return {

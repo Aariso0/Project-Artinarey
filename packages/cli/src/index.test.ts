@@ -145,8 +145,14 @@ test('artinarey reindex builds a cache index from the registered store', async (
 
   mkdirSync(project.storeDir, { recursive: true });
   await sendMail(project.storeDir, {
-    from: 'dev-a', to: ['senior-dev'], subject: 'cli', kind: 'note', action: 'none', body: 'body',
-  }, { knownPersonas: ['dev-a', 'senior-dev'], role: 'dev-a' });
+    from: 'developer A', to: ['senior-dev'], subject: 'cli', kind: 'note', action: 'none', body: 'body',
+  }, {
+    personas: [
+      { id: 'p-dev-a', name: 'developer A', role: 'developer', homeWorktreeId: 'wt-1' },
+      { id: 'p-senior', name: 'Lead', role: 'senior-dev', homeWorktreeId: 'main' },
+    ],
+    sender: { id: 'p-dev-a', name: 'developer A', role: 'developer', homeWorktreeId: 'wt-1' },
+  });
 
   let output = '';
   const restore = capture((s) => { output += `${s}\n`; });
@@ -275,8 +281,10 @@ test('artinarey persona new rejects duplicate roles with a typed error', async (
   assert.equal((await captureMain(['persona', 'new', 'senior-dev'], env, markerDir)).code, 0);
 
   const duplicate = await captureMain(['persona', 'new', 'developer'], env, markerDir);
-  assert.equal(duplicate.code, 1);
-  assert.match(duplicate.err, /INVALID_INPUT: role developer already exists/);
+  assert.equal(duplicate.code, 0, duplicate.err);
+  const takenName = await captureMain(['persona', 'new', 'developer', 'developer A'], env, markerDir);
+  assert.equal(takenName.code, 1);
+  assert.match(takenName.err, /INVALID_INPUT/);
 
   const secondSenior = await captureMain(['persona', 'new', 'senior-dev'], env, markerDir);
   assert.equal(secondSenior.code, 1);
@@ -287,7 +295,7 @@ test('artinarey persona new rejects duplicate roles with a typed error', async (
   assert.match(usage.err, /new <role> \[name\]/);
 
   const check = openRegistry(paths.registryFile);
-  assert.equal(check.personas.list(project.id).length, 2);
+  assert.equal(check.personas.list(project.id).length, 3);
   check.close();
 });
 
@@ -316,8 +324,11 @@ test('artinarey persona new trims a padded role before the uniqueness checks', a
   assert.equal(dev.code, 0, dev.err);
   assert.match(dev.out, /created \S+ \(developer\)/);
   const secondDev = await captureMain(['persona', 'new', ' developer ', 'Clone'], env, markerDir);
-  assert.equal(secondDev.code, 1);
-  assert.match(secondDev.err, /INVALID_INPUT: role developer already exists/);
+  assert.equal(secondDev.code, 0, secondDev.err);
+  assert.match(secondDev.out, /created \S+ \(developer\)/);
+  const duplicateName = await captureMain(['persona', 'new', ' developer ', 'Dev'], env, markerDir);
+  assert.equal(duplicateName.code, 1);
+  assert.match(duplicateName.err, /INVALID_INPUT/);
 
   const blank = await captureMain(['persona', 'new', '   '], env, markerDir);
   assert.equal(blank.code, 1);
@@ -325,6 +336,6 @@ test('artinarey persona new trims a padded role before the uniqueness checks', a
 
   const check = openRegistry(paths.registryFile);
   assert.deepEqual(check.personas.list(project.id).map((persona) => persona.role).sort(),
-    ['developer', 'senior-dev']);
+    ['developer', 'developer', 'senior-dev']);
   check.close();
 });

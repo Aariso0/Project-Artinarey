@@ -489,7 +489,7 @@ test('worktree adopt <path> registers the git worktree and writes its marker', a
   registry.close();
 });
 
-test('worktree remove <name> refuses a bound worktree, then removes it after release', async () => {
+test('worktree remove <name> refuses a bound worktree, then unregisters it after release', async () => {
   const dir = root();
   const { repo, env, registry, project } = seededRepo(dir);
   const target = join(repo, '.worktrees', 'gone');
@@ -533,14 +533,186 @@ test('worktree remove <name> refuses a bound worktree, then removes it after rel
   }
 
   assert.equal(removed, 0, `${errors}${output}`);
-  assert.match(output, /removed/);
-  assert.equal(existsSync(target), false);
+  assert.match(output, /unregistered/);
+  assert.equal(existsSync(target), true);
+  assert.equal(existsSync(join(target, '.artinarey.json')), false);
   assert.equal(registry.worktrees.list(project.id).some((wt) => wt.id === row.id), false);
   assert.equal(gitSucceeds(['show-ref', '--verify', '--quiet', 'refs/heads/artinarey/gone'], repo), true);
   registry.close();
 });
 
-test('worktree remove reports a committed removal when the audit append fails', async () => {
+test('worktree delete <name> removes the folder after release', async () => {
+  const dir = root();
+  const { repo, env, registry, project } = seededRepo(dir);
+  const target = join(repo, '.worktrees', 'deleted');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/deleted', target], { cwd: repo });
+  assert.equal(await main(['worktree', 'adopt', target], env, repo), 0);
+  const row = registry.worktrees.list(project.id).find((wt) => wt.path === target);
+  assert.ok(row, 'adopted worktree not registered');
+  const persona = createPersona(registry, project.storeDir, project.id, 'dev-delete', 'Delete');
+  registry.bindings.bind(persona, row.id);
+  releasePersona(registry, project.storeDir, persona);
+
+  const code = await captureMain(['worktree', 'delete', 'deleted', '--yes'], env, repo);
+
+  assert.equal(code.code, 0, `${code.err}${code.out}`);
+  assert.match(code.out, /deleted/);
+  assert.equal(existsSync(target), false);
+  assert.equal(registry.worktrees.list(project.id).some((wt) => wt.id === row.id), false);
+  assert.equal(gitSucceeds(['show-ref', '--verify', '--quiet', 'refs/heads/artinarey/deleted'], repo), true);
+  registry.close();
+});
+
+test('worktree remove aborts before removal when a persona record cannot be read', async () => {
+  const dir = root();
+  const { repo, env, registry, project } = seededRepo(dir);
+  const target = join(repo, '.worktrees', 'broken-state');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/broken-state', target], { cwd: repo });
+  assert.equal(await main(['worktree', 'adopt', target], env, repo), 0);
+  const row = registry.worktrees.list(project.id).find((wt) => wt.path === target);
+  assert.ok(row);
+  const resident = createPersona(registry, project.storeDir, project.id, 'dev-resident', 'Resident');
+  writePersona(project.storeDir, resident, { ...readPersona(project.storeDir, resident), home_worktree_id: row.id });
+  const broken = createPersona(registry, project.storeDir, project.id, 'dev-broken', 'Broken');
+  writeFileSync(join(project.storeDir, 'personas', broken, 'persona.json'), '{ not json');
+
+  const result = await captureMain(['worktree', 'remove', 'broken-state'], env, repo);
+
+  assert.equal(result.code, 1);
+  assert.match(result.err, /worktree remove failed/);
+  assert.equal(registry.worktrees.list(project.id).some((wt) => wt.id === row.id), true);
+  assert.equal(readPersona(project.storeDir, resident).home_worktree_id, row.id);
+  registry.close();
+});
+
+test('worktree remove and delete reject an ambiguous basename without touching either worktree', async () => {
+  const dir = root();
+  const { repo, env, registry, project } = seededRepo(dir);
+  const first = join(dir, 'one', 'review');
+  const second = join(dir, 'two', 'review');
+  mkdirSync(join(dir, 'one'), { recursive: true });
+  mkdirSync(join(dir, 'two'), { recursive: true });
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/review-one', first], { cwd: repo });
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/review-two', second], { cwd: repo });
+  assert.equal(await main(['worktree', 'adopt', first], env, repo), 0);
+  assert.equal(await main(['worktree', 'adopt', second], env, repo), 0);
+  const rows = registry.worktrees.list(project.id).filter((wt) => wt.path === first || wt.path === second);
+  assert.equal(rows.length, 2);
+
+  const removed = await captureMain(['worktree', 'remove', 'review'], env, repo);
+  assert.equal(removed.code, 1);
+  assert.match(removed.err, /ambiguous worktree: review/);
+
+  const deleted = await captureMain(['worktree', 'delete', 'review', '--yes'], env, repo);
+  assert.equal(deleted.code, 1);
+  assert.match(deleted.err, /ambiguous worktree: review/);
+
+  assert.equal(existsSync(first), true);
+  assert.equal(existsSync(second), true);
+  for (const row of rows) {
+    assert.equal(registry.worktrees.list(project.id).some((wt) => wt.id === row.id), true);
+  }
+  registry.close();
+});
+
+test('worktree delete <name> needs an explicit confirmation', async () => {
+  const dir = root();
+  const { repo, env, registry, project } = seededRepo(dir);
+  const target = join(repo, '.worktrees', 'unconfirmed');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'artinarey/unconfirmed', target], { cwd: repo });
+  assert.equal(await main(['worktree', 'adopt', target], env, repo), 0);
+
+  const code = await captureMain(['worktree', 'delete', 'unconfirmed'], env, repo);
+
+  assert.equal(code.code, 2);
+  assert.match(code.err, /usage: artinarey worktree delete/);
+  assert.equal(existsSync(target), true);
+  assert.equal(registry.worktrees.list(project.id).some((wt) => wt.path === target), true);
+  registry.close();
+});
+
+test('project remove <id> keeps folders but clears Artinarey rows', async () => {
+  const dir = root();
+  const { repo, env, registry, project } = seededRepo(dir);
+
+  const result = await captureMain(['project', 'remove', project.id], env, dir);
+
+  assert.equal(result.code, 0, `${result.err}${result.out}`);
+  assert.match(result.out, /unregistered/);
+  assert.equal(existsSync(repo), true);
+  assert.equal(existsSync(project.storeDir), true);
+  assert.deepEqual(registry.projects.list(), []);
+  assert.deepEqual(registry.worktrees.list(project.id), []);
+  registry.close();
+});
+
+test('project remove and delete stop running daemon sessions first and refuse when a stop fails', async () => {
+  const dir = root();
+  const { env, registry, project } = seededRepo(dir);
+  const paths = resolveXdgPaths(env);
+  const stopped: string[] = [];
+  const events: string[] = [];
+  let stopResult = true;
+  const server = createRpcServer(paths.socketPath, undefined, {
+    registry,
+    paths,
+    supervisor: {
+      cancelLaunches: (projectId: string, worktreeId?: string) => {
+        events.push(`cancel:${projectId}:${worktreeId ?? ''}`);
+      },
+      sessions: () => {
+        events.push('sessions');
+        return [
+          { id: 'running', status: 'running' },
+          { id: 'ended', status: 'ended' },
+        ];
+      },
+      stopSession: async (id: string) => { stopped.push(id); return stopResult; },
+    },
+  } as unknown as RpcContext, undefined, loadOrCreateOperatorToken(paths));
+  await server.start();
+  try {
+    stopResult = false;
+    const refused = await captureMain(['project', 'remove', project.id], env, dir);
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /session did not stop: running/);
+    assert.equal(registry.projects.list().length, 1);
+    assert.deepEqual(events, [`cancel:${project.id}:`, 'sessions'],
+      'launches cancel before the stop loop lists sessions');
+
+    stopResult = true;
+    stopped.length = 0;
+    events.length = 0;
+    const removed = await captureMain(['project', 'remove', project.id], env, dir);
+    assert.equal(removed.code, 0, removed.err);
+    assert.deepEqual(stopped, ['running']);
+    assert.deepEqual(events, [`cancel:${project.id}:`, 'sessions'],
+      'launches cancel before the stop loop lists sessions');
+    assert.deepEqual(registry.projects.list(), []);
+  } finally {
+    await server.close();
+    registry.close();
+  }
+});
+
+test('project delete <id> needs an explicit confirmation and then removes the repository', async () => {
+  const dir = root();
+  const { repo, env, registry, project } = seededRepo(dir);
+
+  const refused = await captureMain(['project', 'delete', project.id], env, dir);
+  assert.equal(refused.code, 2);
+  assert.equal(existsSync(repo), true);
+
+  const deleted = await captureMain(['project', 'delete', project.id, '--yes'], env, dir);
+  assert.equal(deleted.code, 0, `${deleted.err}${deleted.out}`);
+  assert.match(deleted.out, /deleted/);
+  assert.equal(existsSync(repo), false);
+  assert.equal(existsSync(project.storeDir), false);
+  assert.deepEqual(registry.projects.list(), []);
+  registry.close();
+});
+
+test('worktree delete reports a committed removal when the audit append fails', async () => {
   const dir = root();
   const { repo, env, registry, project } = seededRepo(dir);
   const target = join(repo, '.worktrees', 'audit-lost');
@@ -561,14 +733,14 @@ test('worktree remove reports a committed removal when the audit append fails', 
   console.error = (s: unknown) => { errors += `${String(s)}\n`; };
   let code: number;
   try {
-    code = await main(['worktree', 'remove', 'audit-lost'], env, repo);
+    code = await main(['worktree', 'delete', 'audit-lost', '--yes'], env, repo);
   } finally {
     console.log = originalLog;
     console.error = originalError;
   }
 
   assert.equal(code, 0, `${errors}${output}`);
-  assert.match(output, /removed/);
+  assert.match(output, /deleted/);
   assert.match(errors, /audit event was not written/i);
   assert.equal(existsSync(target), false);
   assert.equal(registry.worktrees.list(project.id).some((wt) => wt.id === row.id), false);
@@ -679,7 +851,7 @@ test('persona rehome refuses another project, unknown ids and missing arguments'
   registry.close();
 });
 
-test('worktree remove <name> leaves a dirty worktree and all of its state untouched', async () => {
+test('worktree delete <name> leaves a dirty worktree and all of its state untouched', async () => {
   const dir = root();
   const { repo, env, registry, project } = seededRepo(dir);
   const target = join(repo, '.worktrees', 'dirty');
@@ -698,7 +870,7 @@ test('worktree remove <name> leaves a dirty worktree and all of its state untouc
   console.error = (s: unknown) => { errors += `${String(s)}\n`; };
   let code: number;
   try {
-    code = await main(['worktree', 'remove', 'dirty'], env, repo);
+    code = await main(['worktree', 'delete', 'dirty', '--yes'], env, repo);
   } finally {
     console.error = originalError;
   }

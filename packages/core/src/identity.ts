@@ -5,6 +5,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { ArtinareyError, type ArtinareyErrorCode } from './errors.ts';
 import { newId } from './ids.ts';
+import { readTodo } from './persona-todo.ts';
 import { personaDir, readPersona, writePersona, type PersonaState } from './persona-store.ts';
 import { appendJournal } from './store.ts';
 import type { Registry } from './registry.ts';
@@ -121,6 +122,8 @@ export type RosterEntry = {
   state: string;
   homeWorktreeId: string | null;
   lastTask: string;
+  branch: string | null;
+  focus: string;
 };
 
 function audit(storeDir: string, event: Record<string, unknown>): void {
@@ -137,6 +140,20 @@ export function auditWorktreeRemoval(
   audit(storeDir, {
     type: 'worktree_removed', worktree_id: worktreeId, sessions_removed: sessionsRemoved,
   });
+}
+
+export function auditWorktreeUnregistration(
+  storeDir: string, worktreeId: string, sessionsRemoved: number,
+): void {
+  audit(storeDir, {
+    type: 'worktree_unregistered', worktree_id: worktreeId, sessions_removed: sessionsRemoved,
+  });
+}
+
+export function auditProjectRemoval(
+  storeDir: string, projectId: string, kind: 'unregistered' | 'deleted',
+): void {
+  audit(storeDir, { type: `project_${kind}`, project_id: projectId });
 }
 
 /** Bindings have no by-persona lookup, so find the path through registered worktrees. */
@@ -231,16 +248,22 @@ export function createPersona(
   storeDir: string,
   projectId: string,
   role: string,
-  name: string,
+  name?: string,
 ): string {
-  const persona = registry.personas.create({ projectId, role, name });
+  if (role === 'senior-dev'
+      && registry.personas.list(projectId).some((persona) => persona.role === 'senior-dev')) {
+    throw new ArtinareyError('INVALID_INPUT', 'one senior-dev persona is allowed per project');
+  }
+  const displayName = name && name.trim() ? name.trim() : defaultPersonaName(registry, projectId, role);
+  const persona = registry.personas.create({ projectId, role, name: displayName });
   const dir = personaDir(storeDir, persona.id);
   const dirExisted = existsSync(dir);
   try {
     writePersona(storeDir, persona.id, {
-      role, name, home_worktree_id: null, state: 'new', vendor: null, last_vendor_session_id: null,
+      role, name: displayName, home_worktree_id: null, state: 'new', vendor: null,
+      last_vendor_session_id: null,
     });
-    audit(storeDir, { type: 'persona_created', persona_id: persona.id, role, name });
+    audit(storeDir, { type: 'persona_created', persona_id: persona.id, role, name: displayName });
   } catch (err) {
     // A retry must not create a second persona for this failed attempt, whether
     // the persona file or the audit append was the step that failed.
@@ -251,13 +274,28 @@ export function createPersona(
   return persona.id;
 }
 
+function defaultPersonaName(registry: Registry, projectId: string, role: string): string {
+  const taken = new Set(registry.personas.list(projectId).map((persona) => persona.name.toLowerCase()));
+  for (let index = 0; ; index += 1) {
+    const suffix = index < 26 ? String.fromCharCode(65 + index) : String(index + 1);
+    const candidate = `${role} ${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
 export function roster(registry: Registry, storeDir: string, projectId: string): RosterEntry[] {
+  const branches = new Map(
+    registry.worktrees.list(projectId).map((worktree) => [worktree.id, worktree.branch]),
+  );
   return registry.personas.list(projectId).map((persona) => {
     const state = readPersona(storeDir, persona.id);
     const statusFile = join(storeDir, 'personas', persona.id, 'status.md');
     const lastTask = existsSync(statusFile)
       ? readFileSync(statusFile, 'utf8').trim().replace(/\s+/g, ' ')
       : '';
+    const todo = readTodo(storeDir, persona.id);
+    const focus = todo.split('\n').map((line) => line.trim())
+      .find((line) => /^(doing|next):/i.test(line))?.replace(/^[^:]+:\s*/, '') ?? '';
     return {
       personaId: persona.id,
       name: persona.name,
@@ -265,6 +303,8 @@ export function roster(registry: Registry, storeDir: string, projectId: string):
       state: state.state,
       homeWorktreeId: state.home_worktree_id,
       lastTask,
+      branch: state.home_worktree_id ? branches.get(state.home_worktree_id) ?? null : null,
+      focus,
     };
   });
 }
@@ -348,7 +388,7 @@ export function claimPersona(
   let created = false;
   if (!personaId) {
     personaId = createPersona(
-      registry, storeDir, identity.projectId, newRole!, options.name ?? newRole!,
+      registry, storeDir, identity.projectId, newRole!, options.name,
     );
     created = true;
   }
@@ -467,6 +507,13 @@ export function releaseWorktreeForce(
 ): boolean {
   const bound = registry.bindings.forWorktree(worktreeId);
   if (!bound) return false;
+  const owner = registry.projects.list().find((project) =>
+    registry.worktrees.list(project.id).some((worktree) => worktree.id === worktreeId));
+  if (owner && registry.sessions.list(owner.id).some(
+    (session) => session.worktreeId === worktreeId && !session.endedAt,
+  )) {
+    throw new ArtinareyError('DIRECTORY_BUSY', `worktree has a live session: ${worktreeId}`);
+  }
   const boundPath = registry.projects.list()
     .flatMap((project) => registry.worktrees.list(project.id))
     .find((worktree) => worktree.id === worktreeId)?.path;
@@ -475,4 +522,30 @@ export function releaseWorktreeForce(
     type: 'forced_release', persona_id: bound.id, worktree_id: worktreeId,
   });
   return true;
+}
+
+/** Worktree removal: nothing may keep pointing at an unregistered worktree. */
+export function detachWorktreePersonas(
+  registry: Registry,
+  storeDir: string,
+  projectId: string,
+  worktreeId: string,
+): { released: boolean; unassigned: number } {
+  const owned = registry.worktrees.list(projectId).some((worktree) => worktree.id === worktreeId);
+  if (!owned) {
+    throw new ArtinareyError('NOT_FOUND', `worktree ${worktreeId} is not in project ${projectId}`);
+  }
+  const released = releaseWorktreeForce(registry, storeDir, worktreeId);
+  let unassigned = 0;
+  for (const persona of registry.personas.list(projectId)) {
+    const state = readPersona(storeDir, persona.id);
+    if (state.home_worktree_id === worktreeId) {
+      writePersona(storeDir, persona.id, { ...state, home_worktree_id: null });
+      audit(storeDir, {
+        type: 'persona_unassigned', persona_id: persona.id, worktree_id: worktreeId,
+      });
+      unassigned += 1;
+    }
+  }
+  return { released, unassigned };
 }

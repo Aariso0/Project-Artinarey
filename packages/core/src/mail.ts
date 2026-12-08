@@ -33,18 +33,34 @@ export type MailInput = {
   body: string;
 };
 
-export type MailRecord = Required<MailInput> & { created_at: string };
+export type MailRecord = Required<MailInput> & {
+  from_id: string;
+  to_ids: string[];
+  cc_ids: string[];
+  to_roles: string[];
+  cc_roles: string[];
+  created_at: string;
+};
+
+export type MailPersona = {
+  id: string;
+  name: string;
+  role: string;
+  homeWorktreeId: string | null;
+};
 
 export type MailContext = {
-  knownPersonas: string[];
-  role: string;
-  /** Tasks both sender and recipient are assigned to (M2 supplies these). */
-  sharedTasks?: string[];
+  personas: MailPersona[];
+  sender: MailPersona;
   now?: Date;
 };
 
+type Addressed = MailPersona & { known: boolean };
+
+export type ValidatedMail = Omit<MailRecord, 'created_at'>;
+
 export type ValidationResult =
-  | { ok: true; value: Required<MailInput> }
+  | { ok: true; value: ValidatedMail }
   | { ok: false; reason: string };
 
 const BODY_LIMIT = 8 * 1024;
@@ -52,8 +68,44 @@ const SENIOR_DEV = 'senior-dev';
 const USER = 'user';
 const WILDCARDS = new Set(['*', 'all', '@all', 'everyone', '@everyone']);
 
+export const PENDING_RECIPIENT_ID = '-';
+
+export function pendingRecipients(names: string[], ids: string[]): string[] {
+  if (names.length !== ids.length) return [];
+  return names.filter((_, index) => ids[index] === PENDING_RECIPIENT_ID);
+}
+
+export function deliveredRecipients(names: string[], ids: string[]): string[] {
+  if (names.length !== ids.length) return [...names];
+  return names.filter((_, index) => ids[index] !== PENDING_RECIPIENT_ID);
+}
+
 function reject(reason: string): ValidationResult {
   return { ok: false, reason };
+}
+
+function resolveRecipient(raw: string, ctx: MailContext): Addressed {
+  const trimmed = raw.trim();
+  if (trimmed === USER) {
+    return { id: USER, name: USER, role: USER, homeWorktreeId: null, known: true };
+  }
+  const byId = ctx.personas.find((persona) => persona.id === trimmed);
+  const byName = ctx.personas.find(
+    (persona) => persona.name.toLowerCase() === trimmed.toLowerCase(),
+  );
+  const byRole = ctx.personas.find((persona) => persona.role === trimmed);
+  const match = byId ?? byName ?? byRole;
+  if (match) return { ...match, known: true };
+  return { id: '', name: trimmed, role: '', homeWorktreeId: null, known: false };
+}
+
+function mayMail(sender: MailPersona, recipient: Addressed): boolean {
+  if (sender.role === SENIOR_DEV) return true;
+  if (recipient.id === USER || recipient.role === USER) return true;
+  if (recipient.role === SENIOR_DEV) return true;
+  return recipient.homeWorktreeId !== null
+    && sender.homeWorktreeId !== null
+    && recipient.homeWorktreeId === sender.homeWorktreeId;
 }
 
 export function validateMail(input: MailInput, ctx: MailContext): ValidationResult {
@@ -75,20 +127,16 @@ export function validateMail(input: MailInput, ctx: MailContext): ValidationResu
     return reject('body appears to contain a secret; remove it and link to a secure location');
   }
 
-  const recipients = [...input.to, ...(input.cc ?? [])];
-  for (const recipient of recipients) {
-    if (recipient !== USER && !ctx.knownPersonas.includes(recipient)) {
-      return reject(`unknown recipient: ${recipient}`);
-    }
+  const sender = ctx.sender;
+  if (ctx.personas.some((persona) => persona.id === sender.id && persona.role !== sender.role)) {
+    return reject('sender role does not match the registered persona');
   }
 
-  // Settled rule: everyone may mail the senior dev and the user; the senior dev
-  // may mail anyone; others need a shared task or a senior-dev cc.
-  if (ctx.role !== SENIOR_DEV) {
-    const shared = (ctx.sharedTasks?.length ?? 0) > 0 || (input.cc ?? []).includes(SENIOR_DEV);
-    for (const recipient of recipients) {
-      if (recipient === SENIOR_DEV || recipient === USER || shared) continue;
-      return reject(`role ${ctx.role} may not mail ${recipient} without a shared task or senior-dev cc`);
+  const to = input.to.map((recipient) => resolveRecipient(recipient, ctx));
+  const cc = (input.cc ?? []).map((recipient) => resolveRecipient(recipient, ctx));
+  for (const recipient of [...to, ...cc]) {
+    if (recipient.known && !mayMail(sender, recipient)) {
+      return reject(`role ${sender.role} may not mail ${recipient.name} across worktrees`);
     }
   }
 
@@ -99,9 +147,14 @@ export function validateMail(input: MailInput, ctx: MailContext): ValidationResu
       id,
       thread: input.thread ?? id,
       in_reply_to: input.in_reply_to ?? '',
-      from: input.from,
-      to: input.to,
-      cc: input.cc ?? [],
+      from: sender.name,
+      from_id: sender.id,
+      to: to.map((recipient) => recipient.name),
+      to_ids: to.map((recipient) => recipient.known ? recipient.id : PENDING_RECIPIENT_ID),
+      to_roles: to.map((recipient) => recipient.role),
+      cc: cc.map((recipient) => recipient.name),
+      cc_ids: cc.map((recipient) => recipient.known ? recipient.id : PENDING_RECIPIENT_ID),
+      cc_roles: cc.map((recipient) => recipient.role),
       subject: input.subject,
       kind: input.kind,
       action: input.action,
@@ -126,8 +179,13 @@ export function serializeMail(record: MailRecord): string {
   if (record.in_reply_to) lines.push(`in_reply_to: ${yamlScalar(record.in_reply_to)}`);
   lines.push(
     `from: ${yamlScalar(record.from)}`,
+    `from_id: ${yamlScalar(record.from_id)}`,
     `to: [${record.to.map(yamlScalar).join(', ')}]`,
+    `to_ids: [${record.to_ids.map(yamlScalar).join(', ')}]`,
+    `to_roles: [${record.to_roles.map(yamlScalar).join(', ')}]`,
     `cc: [${record.cc.map(yamlScalar).join(', ')}]`,
+    `cc_ids: [${record.cc_ids.map(yamlScalar).join(', ')}]`,
+    `cc_roles: [${record.cc_roles.map(yamlScalar).join(', ')}]`,
     `subject: ${yamlScalar(record.subject)}`,
     `kind: ${yamlScalar(record.kind)}`,
     `action: ${yamlScalar(record.action)}`,
